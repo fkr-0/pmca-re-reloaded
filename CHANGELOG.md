@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Core: host-only HX50V OneNAND EXBL/spare parsers and a conservative
+  two-snapshot LPT/FREE/BAD consistency validator. It uses invented test
+  vectors, performs no device access and never grants NAND write permission.
 - Memory view: an array that holds one element per memory set is split into
   its slots in the detail, element 0 being the working copy of the slot
   loaded last. The number of slots comes from the camera's own count

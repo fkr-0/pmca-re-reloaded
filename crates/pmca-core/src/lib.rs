@@ -18,6 +18,7 @@
 //! * [`sha1`] – SHA-1 plus the length-truncating variant Sony's senser
 //!   service-mode authentication requires.
 //! * [`util`] – Endian-safe integer (de)serialization helpers.
+//! * OneNAND – read-only physical mapping consistency and HX50V spare parsing.
 //!
 //! ## Security notes
 //!
@@ -39,6 +40,7 @@ pub mod camset;
 pub mod fdat;
 pub mod firmware;
 pub mod keystore;
+pub mod onenand;
 pub mod photo;
 pub mod sha1;
 pub mod spk;
