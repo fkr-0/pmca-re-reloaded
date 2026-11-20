@@ -8,9 +8,7 @@ use std::{
     process::ExitCode,
 };
 
-use pmca_core::onenand::{
-    MappingOwnership, UNMAPPED, parse_hx50v_exbl, parse_hx50v_oob, validate_mapping_ownership,
-};
+use pmca_core::onenand::{MappingOwnership, UNMAPPED, validate_mapping_ownership};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -71,6 +69,7 @@ struct Capture {
     chip_id: Option<String>,
     table_epoch: Option<String>,
     table_origin: Option<String>,
+    oob_layout_equivalence_proven: bool,
     writer_quiescence_proven: bool,
     atomic_snapshot_proven: bool,
     device_write_eligible: bool,
@@ -161,7 +160,7 @@ fn check_table(label: &str, t: &Tables, count: u16, floor: u16, issues: &mut Vec
     .is_ok()
 }
 
-fn check_capture(c: &Capture) -> (Vec<String>, bool, Vec<(u16, u16)>) {
+fn check_capture(c: &Capture) -> (Vec<String>, bool) {
     let mut issues = Vec::new();
     let count = c.geometry.physical_blocks;
     let floor = c.geometry.userarea;
@@ -175,6 +174,7 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool, Vec<(u16, u16)>) {
     if c.chip_id.is_some()
         || c.table_epoch.is_some()
         || c.table_origin.is_some()
+        || c.oob_layout_equivalence_proven
         || c.writer_quiescence_proven
         || c.atomic_snapshot_proven
         || c.device_write_eligible
@@ -209,7 +209,6 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool, Vec<(u16, u16)>) {
     if c.records.len() != usize::from(count) || !c.complete || c.reader_status != 0 {
         issues.push("incomplete or failed sweep".into());
     }
-    let mut exbl = Vec::new();
     for (index, row) in c.records.iter().enumerate() {
         if usize::from(row.physical_id) != index {
             issues.push(format!("physical record index mismatch at {index}"));
@@ -224,40 +223,13 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool, Vec<(u16, u16)>) {
         if row.ecc_status.is_some() {
             issues.push(format!("physical {} ECC was assigned without evidence", row.physical_id));
         }
-        let Some(raw) = hex_64(&row.oob_hex) else {
+        if hex_64(&row.oob_hex).is_none() {
             issues.push(format!("physical {} OOB shape invalid", row.physical_id));
-            continue;
-        };
-        match parse_hx50v_oob(&raw) {
-            Ok(oob) => {
-                if oob.words[2] != UNMAPPED && oob.words[2] >= count {
-                    issues.push(format!(
-                        "physical {} OOB +0x26 logical index {} out of range",
-                        row.physical_id, oob.words[2]
-                    ));
-                }
-            }
-            Err(_) => issues.push(format!("physical {} OOB parser refused", row.physical_id)),
-        }
-        if row.physical_id < 14
-            && let Some(ref main) = row.main_hex
-            && main.starts_with("4558424c")
-            && main.len() >= 48
-            && main.is_ascii()
-            && let Ok(prefix) = (0..24)
-                .map(|i| u8::from_str_radix(&main[2 * i..2 * i + 2], 16))
-                .collect::<Result<Vec<_>, _>>()
-        {
-            match parse_hx50v_exbl(&prefix, &raw[..16], row.physical_id) {
-                Ok(header) => exbl.push((header.physical_id, header.scan_floor)),
-                Err(_) => issues.push(format!(
-                    "EXBL physical {} signature/floor inconsistent",
-                    row.physical_id
-                )),
-            }
         }
     }
-    (issues, b && a, exbl)
+    // An MMS PREAD stream is not yet proven byte-identical to Loader2's
+    // four-spare-unit view. Do not interpret +0x26 or EXBL +0x0e here.
+    (issues, b && a)
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -266,8 +238,8 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let first = read_capture(Path::new(&args[1]))?;
     let second = read_capture(Path::new(&args[2]))?;
-    let (mut issues, first_ownership, first_exbl) = check_capture(&first);
-    let (second_issues, second_ownership, second_exbl) = check_capture(&second);
+    let (mut issues, first_ownership) = check_capture(&first);
+    let (second_issues, second_ownership) = check_capture(&second);
     issues.extend(second_issues.into_iter().map(|s| format!("round2: {s}")));
     let same = first.boot_id == second.boot_id
         && first.geometry == second.geometry
@@ -285,8 +257,10 @@ fn run(args: &[String]) -> Result<(), String> {
             "schema": "hx50v.rust-raw-metadata-review.v1",
             "observations_match": same,
             "issues": issues,
-            "exbl_candidates_round1": first_exbl,
-            "exbl_candidates_round2": second_exbl,
+            "exbl_candidates_round1": null,
+            "exbl_candidates_round2": null,
+            "mms_loader2_oob_layout_proven": false,
+            "loader2_oob_interpretation_performed": false,
             "mapping_ownership_without_unknown_reservations": first_ownership && second_ownership,
             "chip_id": null, "ecc_status": null, "table_epoch": null,
             "strict_hx50v_snapshot_gate_evaluated": false,
