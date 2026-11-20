@@ -39,6 +39,7 @@ pub mod backup;
 pub mod camset;
 pub mod fdat;
 pub mod firmware;
+pub mod hx50v_metadata;
 pub mod keystore;
 pub mod onenand;
 pub mod photo;
