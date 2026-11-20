@@ -224,7 +224,8 @@ struct VerifiedOwnership {
 fn inspect_ownership(m: MappingOwnership<'_>) -> Result<VerifiedOwnership> {
     let count = m.physical_count;
     let floor = m.scan_floor;
-    if count == 0 || floor >= count || m.lpt.len() != usize::from(count) {
+    // 0xffff is reserved for UNMAPPED and cannot name a physical block.
+    if count == 0 || count == UNMAPPED || floor >= count || m.lpt.len() != usize::from(count) {
         return Err(Error::Invalid("physical count/scan floor/LPT length mismatch"));
     }
     let free = unique_ids(m.free, count)?;
@@ -280,6 +281,7 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
     let count = g.physical_count;
     let floor = g.userarea;
     if count <= HX50V_BOOTSTRAP_BLOCKS
+        || count == UNMAPPED
         || floor == 0
         || floor >= count
         || s.exbl.physical_id >= HX50V_BOOTSTRAP_BLOCKS
@@ -287,7 +289,7 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
     {
         return Err(Error::Invalid("EXBL/userarea/physical block boundary conflict"));
     }
-    if g.chip_id.is_empty()
+    if g.chip_id.trim().is_empty()
         || g.page_bytes < 512
         || !g.page_bytes.is_power_of_two()
         || g.pages_per_block == 0
@@ -304,9 +306,10 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
         || s.transition_active
         || s.media_error_observed
         || s.writes_since_capture
-        || s.boot_epoch.is_empty()
-        || s.table_epoch.is_empty()
-        || s.capture_method.is_empty()
+        || s.boot_epoch.trim().is_empty()
+        || s.table_epoch.trim().is_empty()
+        || s.capture_method.trim().is_empty()
+        || !matches!(s.round, 1 | 2)
     {
         return Err(Error::Invalid("read/ECC error or non-quiescent capture"));
     }
@@ -326,14 +329,17 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
         reserved: &s.reserved,
     })?;
     let VerifiedOwnership { free, bad, reserved, active } = checked;
-    // The 14-block bootstrap search window is NOT the EXBL main+0x14
-    // scan-floor minimum. For lower positive floors, protect every scanned
-    // block in that window independently; otherwise an EXBL-valid floor of
-    // one could expose boot candidates as FREE or writable LPT targets.
-    for physical in floor..HX50V_BOOTSTRAP_BLOCKS {
+    // The entire bootstrap search window must have explicit ownership,
+    // including blocks BELOW scan_floor. The floor itself is not evidence
+    // that the bootstrap region is reserved. A BAD marker is an acceptable
+    // classification except for the block containing the verified EXBL.
+    for physical in 0..HX50V_BOOTSTRAP_BLOCKS {
         if !bad.contains(&physical) && !reserved.contains(&physical) {
-            return Err(Error::Invalid("unprotected bootstrap block in scan interval"));
+            return Err(Error::Invalid("unprotected bootstrap block"));
         }
+    }
+    if !reserved.contains(&s.exbl.physical_id) {
+        return Err(Error::Invalid("EXBL physical block not explicitly reserved"));
     }
     if free.contains(&s.exbl.physical_id)
         || bad.contains(&s.exbl.physical_id)
@@ -364,6 +370,9 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
             if record.state != OobState::Mapped
                 || record.raw.bad_marker != 0xff
                 || usize::from(record.raw.words[2]) != logical
+                || record.raw.words[0] != UNMAPPED
+                || record.raw.words[1] != UNMAPPED
+                || record.raw.words[3] != UNMAPPED
             {
                 return Err(Error::Invalid("OOB +0x26 logical index or mapped state disagrees"));
             }

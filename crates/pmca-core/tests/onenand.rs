@@ -21,6 +21,82 @@ fn oob(physical: u16, state: OobState, logical: u16) -> OobRead {
 }
 
 #[test]
+fn mapped_oob_phase_aliases_cannot_be_promoted_to_settled() {
+    for word in [0, 1, 3] {
+        let mut s = example();
+        s.oob_reads[0].raw.words[word] = 0;
+        assert!(validate_snapshot(&s).is_err(), "mapped phase word {word}");
+    }
+    let mut s = example();
+    s.oob_reads[0].raw.words[2] = UNMAPPED;
+    assert!(validate_snapshot(&s).is_err());
+}
+
+#[test]
+fn missing_bootstrap_reservations_fail_even_above_scan_floor() {
+    let mut s = example();
+    s.reserved.retain(|&id| id != 0);
+    assert!(validate_snapshot(&s).is_err());
+    let mut s = example();
+    s.reserved.retain(|&id| id != s.exbl.physical_id);
+    assert!(validate_snapshot(&s).is_err());
+}
+
+#[test]
+fn blank_provenance_and_invalid_single_round_fail_closed() {
+    let mut s = example();
+    s.boot_epoch = "  ".into();
+    assert!(validate_snapshot(&s).is_err());
+    let mut s = example();
+    s.geometry.chip_id = "\t".into();
+    assert!(validate_snapshot(&s).is_err());
+    for round in [0, 3, u8::MAX] {
+        let mut s = example();
+        s.round = round;
+        assert!(validate_snapshot(&s).is_err());
+    }
+}
+
+#[test]
+fn generic_ownership_rejects_aliases_sentinels_and_missing_physical_owners() {
+    let lpt = [1, UNMAPPED, UNMAPPED, UNMAPPED];
+    let base = MappingOwnership {
+        physical_count: 4,
+        scan_floor: 1,
+        lpt: &lpt,
+        free: &[2],
+        bad: &[3],
+        reserved: &[],
+    };
+    for free in [&[2, 2][..], &[1][..], &[3][..], &[UNMAPPED][..], &[][..]] {
+        assert!(validate_mapping_ownership(MappingOwnership { free, ..base }).is_err());
+    }
+    assert!(validate_mapping_ownership(MappingOwnership { bad: &[3, 3], ..base }).is_err());
+    assert!(validate_mapping_ownership(MappingOwnership { reserved: &[3], ..base }).is_err());
+    assert!(validate_mapping_ownership(MappingOwnership { reserved: &[0, 0], ..base }).is_err());
+    assert!(validate_mapping_ownership(MappingOwnership { scan_floor: 4, ..base }).is_err());
+    let duplicate_lpt = [1, 1, UNMAPPED, UNMAPPED];
+    assert!(validate_mapping_ownership(MappingOwnership { lpt: &duplicate_lpt, ..base }).is_err());
+    let below_floor_lpt = [0, UNMAPPED, UNMAPPED, UNMAPPED];
+    assert!(
+        validate_mapping_ownership(MappingOwnership { lpt: &below_floor_lpt, ..base }).is_err()
+    );
+    let out_of_range_lpt = [4, UNMAPPED, UNMAPPED, UNMAPPED];
+    assert!(
+        validate_mapping_ownership(MappingOwnership { lpt: &out_of_range_lpt, ..base }).is_err()
+    );
+}
+
+#[test]
+fn floor_one_requires_explicit_protection_of_zero_and_exbl() {
+    for physical in [0, 2, 13] {
+        let mut snapshot = floor_one_example();
+        snapshot.reserved.retain(|&id| id != physical);
+        assert!(validate_snapshot(&snapshot).is_err(), "unprotected block {physical}");
+    }
+}
+
+#[test]
 fn floor_one_is_format_valid_with_complete_bootstrap_reservations() {
     let before = floor_one_example();
     let mut after = before.clone();
@@ -61,7 +137,7 @@ fn floor_one_example() -> Snapshot {
     snapshot.exbl.scan_floor = 1;
     // A synthetic complete conservative reservation. EXBL is in block 2,
     // while block 3 is independently classified BAD.
-    snapshot.reserved = (1..16).filter(|&physical| physical != 3).collect();
+    snapshot.reserved = (0..16).filter(|&physical| physical != 3).collect();
     snapshot
 }
 
@@ -108,7 +184,7 @@ fn example() -> Snapshot {
         lpt,
         free: vec![18],
         bad: vec![3, 19],
-        reserved: vec![],
+        reserved: (0..HX50V_BOOTSTRAP_BLOCKS).filter(|&id| id != 3).collect(),
         free_count: 1,
         bad_count: 2,
         oob_reads: vec![
