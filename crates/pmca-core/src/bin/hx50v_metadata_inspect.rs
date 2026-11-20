@@ -13,12 +13,107 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Geometry {
     physical_blocks: u16,
     userarea: u16,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn fixture() -> Value {
+        let table = json!({"lpt": vec![UNMAPPED; 16], "free": [], "bad": [],
+            "free_count": 0, "bad_count": 0});
+        let statuses = json!({"geometry_and_clock_statuses": [0,0,0,0,0,0,0],
+            "table_copy_statuses": [0,0,0],
+            "table_length_query_statuses": [0,0,0,0,0,0],
+            "table_length_samples": [16,16,16,16,16,16],
+            "copy_canary_status": 0, "all_statuses_clean": true});
+        let records: Vec<Value> = (0..16)
+            .map(|id| {
+                json!({
+                    "physical_id": id, "main_hex": null, "main_status": null,
+                    "oob_hex": "00".repeat(64), "oob_statuses": [
+                        {"syscall":0,"driver":0},{"syscall":0,"driver":0},
+                        {"syscall":0,"driver":0},{"syscall":0,"driver":0}],
+                    "raw_buffers_valid": true, "ecc_status": null
+                })
+            })
+            .collect();
+        json!({"schema":"hx50v.raw-metadata-capture.v1", "boot_id":"boot",
+            "geometry":{"physical_blocks":16,"userarea":14},
+            "tables_before":table, "tables_after":table,
+            "query_statuses_before":statuses, "query_statuses_after":statuses,
+            "records":records, "complete":true, "reader_status":0,
+            "chip_id":null, "table_epoch":null, "table_origin":null,
+            "oob_layout_equivalence_proven":false,
+            "writer_quiescence_proven":false, "atomic_snapshot_proven":false,
+            "device_write_eligible":false})
+    }
+
+    fn issues(value: Value) -> Vec<String> {
+        let capture: Capture = serde_json::from_value(value).unwrap();
+        check_capture(&capture).0
+    }
+
+    #[test]
+    fn unknowns_stay_null_and_baseline_is_not_hardware_proof() {
+        let value = fixture();
+        assert!(issues(value.clone()).is_empty());
+        let capture: Capture = serde_json::from_value(value).unwrap();
+        assert!(!capture.device_write_eligible);
+        assert!(!capture.oob_layout_equivalence_proven);
+    }
+
+    #[test]
+    fn malformed_geometry_and_duplicates_are_rejected() {
+        let mut value = fixture();
+        value["geometry"]["userarea"] = json!(1);
+        value["records"][1]["physical_id"] = json!(0);
+        let messages = issues(value).join(" ");
+        assert!(messages.contains("physical count/floor"));
+        assert!(messages.contains("duplicate physical record"));
+        assert!(messages.contains("index mismatch"));
+    }
+
+    #[test]
+    fn out_of_order_and_incomplete_status_frames_are_rejected() {
+        let mut value = fixture();
+        value["records"][0]["oob_statuses"] = json!([{"syscall":0,"driver":0}]);
+        value["records"][1]["main_status"] = json!({"syscall":0,"driver":0});
+        value["query_statuses_after"]["table_length_samples"][0] = json!(0);
+        let messages = issues(value).join(" ");
+        assert!(messages.contains("read status"));
+        assert!(messages.contains("framing mismatch"));
+        assert!(messages.contains("query/copy/length"));
+    }
+
+    #[test]
+    fn forged_layout_and_unexpected_schema_fields_are_rejected() {
+        let mut value = fixture();
+        value["oob_layout_equivalence_proven"] = json!(true);
+        assert!(issues(value).join(" ").contains("promoted"));
+        let mut value = fixture();
+        value["geometry"]["injected"] = json!(true);
+        assert!(serde_json::from_value::<Capture>(value).is_err());
+    }
+
+    #[test]
+    fn null_unknown_fields_are_required() {
+        let mut value = fixture();
+        value["chip_id"] = json!("forged");
+        assert!(issues(value).join(" ").contains("promoted"));
+        let mut value = fixture();
+        value["table_epoch"] = json!(1);
+        assert!(serde_json::from_value::<Capture>(value).is_err());
+    }
+}
+
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Tables {
     lpt: Vec<u16>,
     free: Vec<u16>,
@@ -28,12 +123,14 @@ struct Tables {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Status {
     syscall: i32,
     driver: i32,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct QueryStatuses {
     geometry_and_clock_statuses: Vec<i32>,
     table_copy_statuses: Vec<i32>,
@@ -44,6 +141,7 @@ struct QueryStatuses {
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Record {
     physical_id: u16,
     main_hex: Option<String>,
@@ -55,6 +153,7 @@ struct Record {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Capture {
     schema: String,
     boot_id: String,
@@ -166,7 +265,7 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
     let floor = c.geometry.userarea;
     if c.schema != "hx50v.raw-metadata-capture.v1"
         || !(14..=4096).contains(&count)
-        || floor == 0
+        || floor < 14
         || floor >= count
     {
         issues.push("unsupported schema or reported physical count/floor".into());
@@ -209,9 +308,27 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
     if c.records.len() != usize::from(count) || !c.complete || c.reader_status != 0 {
         issues.push("incomplete or failed sweep".into());
     }
+    let mut seen = HashSet::new();
     for (index, row) in c.records.iter().enumerate() {
+        if !seen.insert(row.physical_id) {
+            issues.push(format!("duplicate physical record {}", row.physical_id));
+        }
         if usize::from(row.physical_id) != index {
             issues.push(format!("physical record index mismatch at {index}"));
+        }
+        if row.physical_id >= count {
+            issues.push(format!("physical record {} outside geometry", row.physical_id));
+        }
+        if row.main_hex.is_some() != row.main_status.is_some() {
+            issues.push(format!("physical {} main data/status framing mismatch", row.physical_id));
+        }
+        if row.main_hex.as_ref().is_some_and(|s| {
+            s.is_empty()
+                || s.len() > 16384
+                || s.len() % 2 != 0
+                || !s.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            issues.push(format!("physical {} main buffer shape invalid", row.physical_id));
         }
         if row.oob_statuses.len() != 4
             || row.oob_statuses.iter().any(|s| s.syscall != 0 || s.driver != 0)
@@ -251,6 +368,7 @@ fn run(args: &[String]) -> Result<(), String> {
     if !same {
         issues.push("observations differ between rounds".into());
     }
+    let clean = issues.is_empty();
     println!(
         "{}",
         json!({
@@ -261,14 +379,14 @@ fn run(args: &[String]) -> Result<(), String> {
             "exbl_candidates_round2": null,
             "mms_loader2_oob_layout_proven": false,
             "loader2_oob_interpretation_performed": false,
-            "mapping_ownership_without_unknown_reservations": first_ownership && second_ownership,
+            "mapping_ownership_without_unknown_reservations": first_ownership && second_ownership && clean,
             "chip_id": null, "ecc_status": null, "table_epoch": null,
             "strict_hx50v_snapshot_gate_evaluated": false,
             "atomic_hardware_snapshot_proven": false,
             "nflash5_device_write_eligible": false
         })
     );
-    Ok(())
+    if clean { Ok(()) } else { Err("raw capture validation failed (see JSON issues)".into()) }
 }
 
 fn main() -> ExitCode {
