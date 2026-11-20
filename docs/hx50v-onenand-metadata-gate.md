@@ -35,6 +35,30 @@ The value 1 is a review input; the precise live camera EXBL field and the
 complete physical factory-reservation map still require independently
 authenticated read-only evidence. This gate checks only supplied data.
 
+### Partial raw-capture inspection (no invented fields)
+
+The host binary hx50v_metadata_inspect accepts **two decoded raw-capture
+JSONs** produced by OpenShutter's hx50v_metadata_collect.py. It inspects
+directly observed LPT/FREE/BAD fields and raw 64-byte OOB records through
+parse_hx50v_oob, parse_hx50v_exbl and validate_mapping_ownership. It
+detects duplicate/out-of-range physical IDs, ownership conflicts, OOB
++0x26 logical indices outside the reported table, EXBL signature/floor
+problems, failed reads and cross-round changes.
+
+There is intentionally no conversion into a fully populated Snapshot.
+The collector does not independently know chip ID, physical page/spare
+geometry, controller ECC status, TBL1 origin, writer quiescence or table
+epoch. Those fields remain JSON null or false; the strict
+validate_snapshot_pair gate is **not** invoked or claimed to have passed.
+Even equal rounds report atomic_hardware_snapshot_proven=false and
+nflash5_device_write_eligible=false. Missing factory reservations may
+make the generic ownership check inconclusive, not prove a block writable.
+
+Build and inspect existing *host* captures without USB access:
+
+    cargo build -p pmca-core --bin hx50v_metadata_inspect
+    target/debug/hx50v_metadata_inspect round-1.json round-2.json
+
 The HX50V constants were traced in the original Sony Loader2 and updater
 kernel during OpenShutter reverse engineering. The original archived Loader2
 was 72,192 bytes with SHA-256
