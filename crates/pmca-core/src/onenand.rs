@@ -39,8 +39,8 @@ pub fn parse_hx50v_exbl(main: &[u8], spare: &[u8], physical_id: u16) -> Result<H
     }
     let raw = u32::from_le_bytes([main[20], main[21], main[22], main[23]]);
     let scan_floor = u16::try_from(raw).map_err(|_| Error::Invalid("EXBL floor exceeds u16"))?;
-    if scan_floor < HX50V_BOOTSTRAP_BLOCKS {
-        return Err(Error::Invalid("EXBL floor overlaps the bootstrap search window"));
+    if scan_floor == 0 {
+        return Err(Error::Invalid("EXBL scan floor must be positive"));
     }
     Ok(Hx50vExbl { physical_id, scan_floor })
 }
@@ -280,7 +280,7 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
     let count = g.physical_count;
     let floor = g.userarea;
     if count <= HX50V_BOOTSTRAP_BLOCKS
-        || floor < HX50V_BOOTSTRAP_BLOCKS
+        || floor == 0
         || floor >= count
         || s.exbl.physical_id >= HX50V_BOOTSTRAP_BLOCKS
         || s.exbl.scan_floor != floor
@@ -326,9 +326,18 @@ pub fn validate_snapshot(s: &Snapshot) -> Result<SnapshotReport> {
         reserved: &s.reserved,
     })?;
     let VerifiedOwnership { free, bad, reserved, active } = checked;
+    // The 14-block bootstrap search window is NOT the EXBL main+0x14
+    // scan-floor minimum. For lower positive floors, protect every scanned
+    // block in that window independently; otherwise an EXBL-valid floor of
+    // one could expose boot candidates as FREE or writable LPT targets.
+    for physical in floor..HX50V_BOOTSTRAP_BLOCKS {
+        if !bad.contains(&physical) && !reserved.contains(&physical) {
+            return Err(Error::Invalid("unprotected bootstrap block in scan interval"));
+        }
+    }
     if free.contains(&s.exbl.physical_id)
         || bad.contains(&s.exbl.physical_id)
-        || reserved.contains(&s.exbl.physical_id)
+        || active.contains_key(&s.exbl.physical_id)
     {
         return Err(Error::Invalid("EXBL bootstrap physical ID overlaps another owner"));
     }

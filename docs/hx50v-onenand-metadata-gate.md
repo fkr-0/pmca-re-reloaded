@@ -15,6 +15,26 @@ Tests use invented byte arrays and block tables only.
 | validate_snapshot | HX50V table and status gate. Accepts only TBL1 v1, clean reads/ECC, a safe floor, fully accounted blocks and matching OOB fields. |
 | validate_snapshot_pair | Requires round 1 and 2 data to match exactly except for the round number. |
 
+### EXBL scan floor versus bootstrap search window
+
+The EXBL main-page field at +0x14 is a **physical scan floor**, not the
+number of physical blocks searched for an EXBL header. Loader2 reads that
+field without an observed minimum-14 comparison. A positive value of **1**
+therefore passes the format parser. The previously imposed lower bound 14
+was not an original firmware-format requirement.
+
+This does **not** make blocks 1..13 writable or automatically safe. When
+the reported floor is below 14, the HX50V snapshot validator requires
+every scanned block in [scan_floor, 14) to appear explicitly in BAD or
+the additional RESERVED list. The EXBL-bearing block itself may be
+RESERVED but may never be FREE, BAD or actively mapped. An incomplete
+reservation, a FREE entry or an active LPT target within this window
+causes rejection. No device write is authorized in either case.
+
+The value 1 is a review input; the precise live camera EXBL field and the
+complete physical factory-reservation map still require independently
+authenticated read-only evidence. This gate checks only supplied data.
+
 The HX50V constants were traced in the original Sony Loader2 and updater
 kernel during OpenShutter reverse engineering. The original archived Loader2
 was 72,192 bytes with SHA-256
@@ -48,7 +68,9 @@ to have decoded every Sony phase 1/2/3 transition.
 ## Safety boundaries
 
 1. The first fourteen blocks are an observed EXBL *search window*, not a
-   complete proof of all protected boot/factory reservations.
+   format-level minimum scan floor or complete proof of boot reservations.
+   A floor of 1 is syntactically acceptable only with the separate
+   conservative BAD/RESERVED coverage described above.
 2. Physical geometry and chip identity are caller-supplied; page/erase
    arithmetic is checked, but the NAND controller's true geometry is not.
 3. A full scan interval must have a named owner (FREE, BAD, LPT or reserved)
@@ -73,8 +95,9 @@ synthetic or user-supplied snapshot to authorize physical NAND writes.**
     cargo clippy -p pmca-core --all-targets -- -D warnings
     cargo fmt --all --check
 
-Tests cover synthetically valid pairs; missing or duplicated blocks; a FREE
-block inside the protected prefix; OOB logical index equal to block count
+Tests cover synthetically valid pairs including floor 1 with full conservative
+bootstrap reservations; missing or duplicated blocks; a FREE or mapped
+block inside the protected window; OOB logical index equal to block count
 or 0xffff; -4, other nonzero and ECC statuses; unaccounted blocks;
 non-erased FREE OOB; mismatched epochs; reported geometry errors and
 in-progress transitions. No files from Sony firmware are required.

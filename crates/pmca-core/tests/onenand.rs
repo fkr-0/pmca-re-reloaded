@@ -21,6 +21,51 @@ fn oob(physical: u16, state: OobState, logical: u16) -> OobRead {
 }
 
 #[test]
+fn floor_one_is_format_valid_with_complete_bootstrap_reservations() {
+    let before = floor_one_example();
+    let mut after = before.clone();
+    after.round = 2;
+    let report = validate_snapshot_pair(&before, &after).unwrap();
+    assert_eq!(before.exbl.scan_floor, 1);
+    assert!(!report.nflash5_device_write_eligible);
+    assert!(!report.atomic_hardware_snapshot_proven);
+}
+
+#[test]
+fn floor_one_without_protected_bootstrap_coverage_is_refused() {
+    let mut snapshot = floor_one_example();
+    snapshot.reserved.retain(|&physical| physical != 4);
+    assert!(validate_snapshot(&snapshot).is_err());
+}
+
+#[test]
+fn floor_one_free_or_mapped_bootstrap_block_is_refused() {
+    let mut free = floor_one_example();
+    free.reserved.retain(|&physical| physical != 4);
+    free.reserved.push(18);
+    free.free[0] = 4;
+    free.oob_reads[2].physical_id = 4;
+    assert!(validate_snapshot(&free).is_err());
+
+    let mut mapped = floor_one_example();
+    mapped.reserved.retain(|&physical| physical != 5);
+    mapped.reserved.push(16);
+    mapped.lpt[0] = 5;
+    mapped.oob_reads[0].physical_id = 5;
+    assert!(validate_snapshot(&mapped).is_err());
+}
+
+fn floor_one_example() -> Snapshot {
+    let mut snapshot = example();
+    snapshot.geometry.userarea = 1;
+    snapshot.exbl.scan_floor = 1;
+    // A synthetic complete conservative reservation. EXBL is in block 2,
+    // while block 3 is independently classified BAD.
+    snapshot.reserved = (1..16).filter(|&physical| physical != 3).collect();
+    snapshot
+}
+
+#[test]
 fn generic_physical_ownership_does_not_require_an_hx50v_profile() {
     let lpt = [1, UNMAPPED, UNMAPPED, UNMAPPED];
     let mapping = MappingOwnership {
@@ -104,9 +149,13 @@ fn rejects_truncated_wrong_magic_or_unsafe_exbl() {
     assert!(parse_hx50v_exbl(&main, &spare, 2).is_err());
     main[..4].copy_from_slice(b"EXBL");
     spare[14..16].copy_from_slice(&0x5555u16.to_le_bytes());
-    for floor in [0u32, 13u32, u16::MAX as u32 + 1] {
+    for floor in [0u32, u16::MAX as u32 + 1] {
         main[20..24].copy_from_slice(&floor.to_le_bytes());
         assert!(parse_hx50v_exbl(&main, &spare, 2).is_err());
+    }
+    for floor in [1u32, 13u32] {
+        main[20..24].copy_from_slice(&floor.to_le_bytes());
+        assert_eq!(parse_hx50v_exbl(&main, &spare, 2).unwrap().scan_floor, floor as u16);
     }
     main[20..24].copy_from_slice(&16u32.to_le_bytes());
     assert!(parse_hx50v_exbl(&main, &spare, HX50V_BOOTSTRAP_BLOCKS).is_err());
