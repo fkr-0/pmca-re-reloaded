@@ -21,6 +21,13 @@ const VERSION: u32 = 0x2006_0224;
 const MAX_SECTIONS: usize = 512;
 const MAX_EXPANDED: usize = 512 * 1024 * 1024;
 const MAX_SECTION: usize = 64 * 1024 * 1024;
+/// Sony's real captured WBI sections store one independent LZ77 block per
+/// memory page, not one continuous stream per section and not blocks sized
+/// up to the token grammar's u16 maximum — verified against all 165
+/// sections of a real captured HX50V backup (cross-project finding; see
+/// `openshutter/docs/HX50V-WBI-OFFLINE-IMAGE-BUILDER-20261121.md`). Every
+/// block's own output is bounded by this page size.
+const PAGE_SIZE: usize = 4096;
 
 /// The fixed `WBI1` header; unknown fields are retained verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,8 +194,13 @@ pub fn parse(data: &[u8]) -> Result<Image> {
 
 /// Decompress one section with Sony's LZ77 variant (`0x0f` raw / `0xf0` backrefs).
 ///
-/// Each section is an independent stream of blocks. Bounds are checked before
-/// every access, including against a corrupt back-reference distance.
+/// Each section is a concatenation of independent blocks, one per
+/// `PAGE_SIZE`-byte memory page (empirically verified against a real
+/// captured HX50V backup, not inferred from the token grammar alone).
+/// Every block is bounded to at most one page of output; a block that
+/// tries to produce more is rejected rather than silently accepted up to
+/// some looser, grammar-derived limit. Bounds are checked before every
+/// access, including against a corrupt back-reference distance.
 pub fn decode_section(data: &[u8], section: &Section) -> Result<Vec<u8>> {
     let packed = data
         .get(section.compressed_offset..section.compressed_offset + section.compressed_size)
@@ -196,6 +208,10 @@ pub fn decode_section(data: &[u8], section: &Section) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(section.expanded_size);
     let mut pos = 0usize;
     while pos < packed.len() && out.len() < section.expanded_size {
+        // No block's output may cross a page boundary: cap this block by
+        // whatever remains of the current page, not by the overall
+        // section remainder or an unrelated grammar maximum.
+        let budget = (section.expanded_size - out.len()).min(PAGE_SIZE - out.len() % PAGE_SIZE);
         let kind = packed[pos];
         pos += 1;
         match kind {
@@ -208,7 +224,7 @@ pub fn decode_section(data: &[u8], section: &Section) -> Result<Vec<u8>> {
                 let raw = packed
                     .get(pos..pos + size)
                     .ok_or(Error::OutOfBounds { context: "WBI raw block" })?;
-                if size == 0 || size > section.expanded_size - out.len() {
+                if size == 0 || size > budget {
                     return Err(Error::Invalid("WBI raw block size"));
                 }
                 out.extend_from_slice(raw);
@@ -220,7 +236,7 @@ pub fn decode_section(data: &[u8], section: &Section) -> Result<Vec<u8>> {
                 let lengths: [usize; 16] =
                     [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 32, 64];
                 let mut packet = Vec::new();
-                let limit = (section.expanded_size - out.len()).min(65536);
+                let limit = budget;
                 let mut ended = false;
                 while !ended {
                     let flags =
@@ -277,19 +293,23 @@ pub fn decode_section(data: &[u8], section: &Section) -> Result<Vec<u8>> {
 /// Encode bytes as literal records in the WBI LZ77 token grammar.
 ///
 /// This uses the documented `0x0f` literal token, a zero reserved byte,
-/// a little-endian u16 length, and raw bytes. It is a portable host encoding,
-/// not a reproduction of Sony's CMPR hardware output.
+/// a little-endian u16 length, and raw bytes. Chunking at `PAGE_SIZE`
+/// matches the real per-page block structure `decode_section` enforces,
+/// not just the token grammar's looser u16 length ceiling — a chunk
+/// larger than one page would be rejected on decode even though the
+/// grammar could technically represent it. It is a portable host
+/// encoding, not a reproduction of Sony's CMPR hardware output.
 pub fn encode_literal_section(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.is_empty() {
         return Err(Error::Invalid("empty WBI section"));
     }
-    let blocks = bytes.len().div_ceil(usize::from(u16::MAX));
+    let blocks = bytes.len().div_ceil(PAGE_SIZE);
     let capacity = bytes
         .len()
         .checked_add(blocks.checked_mul(4).ok_or(Error::Invalid("WBI literal size overflow"))?)
         .ok_or(Error::Invalid("WBI literal size overflow"))?;
     let mut out = Vec::with_capacity(capacity);
-    for chunk in bytes.chunks(usize::from(u16::MAX)) {
+    for chunk in bytes.chunks(PAGE_SIZE) {
         out.push(0x0f);
         out.push(0); // reserved byte consumed by Sony/fwtool readers
         out.extend_from_slice(&(chunk.len() as u16).to_le_bytes());
@@ -599,19 +619,60 @@ mod tests {
     }
 
     #[test]
-    fn literal_encoder_round_trips_multiple_u16_blocks() {
-        let raw = vec![0x5a; usize::from(u16::MAX) + 17];
+    fn literal_encoder_round_trips_multiple_page_blocks() {
+        let raw = vec![0x5a; PAGE_SIZE + 17];
         let encoded = encode_literal_section(&raw).unwrap();
         assert_eq!(encoded[0], 0x0f);
-        assert_eq!(u16::from_le_bytes([encoded[2], encoded[3]]), u16::MAX);
-        assert_eq!(encoded[usize::from(u16::MAX) + 4], 0x0f);
+        assert_eq!(u16::from_le_bytes([encoded[2], encoded[3]]), PAGE_SIZE as u16);
+        assert_eq!(encoded[PAGE_SIZE + 4], 0x0f);
 
         // Use a synthetic WBI fixture with the multi-block section size.
         let original = fixture(&raw, 0x8100_0000);
         let candidate = replace_section_contents(&original, 0, &raw).unwrap();
         let image = parse(&candidate).unwrap();
         assert_eq!(decode_section(&candidate, &image.sections[0]).unwrap(), raw);
-        assert_eq!(image.sections[0].expanded_size, usize::from(u16::MAX) + 17);
+        assert_eq!(image.sections[0].expanded_size, PAGE_SIZE + 17);
+    }
+
+    #[test]
+    fn rejects_a_literal_block_that_would_cross_a_page_boundary() {
+        // One oversized 0x0f record claiming all of `total` in a single
+        // block. The token grammar can represent this, but real Sony
+        // images never let one block's output cross a page boundary, so
+        // decode_section must reject it rather than silently accept it.
+        let total = PAGE_SIZE + 10;
+        let mut data = vec![0x0f, 0, 0, 0];
+        data[2..4].copy_from_slice(&(total as u16).to_le_bytes());
+        data.extend(std::iter::repeat_n(0x11u8, total));
+
+        let stored_size = sector_round(data.len(), 512).unwrap();
+        let table_start = 512 + stored_size;
+        let mut bytes = vec![0u8; 512];
+        bytes[0..4].copy_from_slice(b"WBI1");
+        for (off, value) in [
+            (4, 1u32),
+            (8, 9),
+            (12, 0x8004_96e0),
+            (16, VERSION),
+            (20, 512),
+            (24, stored_size as u32),
+            (40, total as u32),
+        ] {
+            bytes[off..off + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&data);
+        bytes.resize(table_start, 0);
+        let mut table = [0u8; 32];
+        for (off, value) in
+            [(0, 0x8100_0000u32), (4, stored_size as u32), (16, total as u32), (20, 0xc100_0000)]
+        {
+            table[off..off + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&table);
+        bytes.resize(sector_round(bytes.len(), 512).unwrap(), 0);
+
+        let section = parse(&bytes).unwrap().sections[0];
+        assert!(decode_section(&bytes, &section).is_err());
     }
 
     #[test]
