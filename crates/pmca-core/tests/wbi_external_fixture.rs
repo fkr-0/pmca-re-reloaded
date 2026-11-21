@@ -12,6 +12,12 @@ fn byte_flip_preserves_all_other_real_sections() {
     let before = wbi::parse(&original).expect("parse original WBI1 readback");
     assert!(before.sections.len() > 4);
 
+    // Cross-check against the independent Python decoder's earlier result
+    // on this exact file: all 165 real sections' metadata_checksum verify.
+    for (index, section) in before.sections.iter().enumerate() {
+        assert!(section.metadata_checksum_verified, "section {index} metadata checksum");
+    }
+
     // Small section limits growth while still using a real section from the
     // archived image. The patch operation only constructs a host Vec<u8>.
     let section_index = 4;

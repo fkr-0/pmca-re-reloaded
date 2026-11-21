@@ -77,6 +77,14 @@ pub struct Section {
     pub padding: u32,
     /// Original table metadata checksum.
     pub metadata_checksum: u32,
+    /// Whether `metadata_checksum` matches the XOR of this section's other
+    /// seven descriptor words, seeded `0x0f0f0f0f`. This is computed
+    /// unconditionally by Sony's writer (unlike `checksum`, which is only
+    /// recalculated when `WBI_CKSUM` is set) — verified earlier against
+    /// all 165 sections of a real captured HX50V backup. `parse` never
+    /// fails on a mismatch; it only reports one, the same way an unverified
+    /// value was previously silently accepted.
+    pub metadata_checksum_verified: bool,
 }
 
 /// A parsed image with validated section boundaries, without decompressed data.
@@ -157,8 +165,16 @@ pub fn parse(data: &[u8]) -> Result<Image> {
     let mut expanded_total = 0usize;
     for index in 0..count {
         let entry = packed_end + index * SECTION_BYTES;
-        let size = word(data, entry + 4)? as usize;
-        let expanded_size = word(data, entry + 16)? as usize;
+        let physical_address = word(data, entry)?;
+        let size_word = word(data, entry + 4)?;
+        let checksum = word(data, entry + 8)?;
+        let flags = word(data, entry + 12)?;
+        let expanded_word = word(data, entry + 16)?;
+        let virtual_address = word(data, entry + 20)?;
+        let padding = word(data, entry + 24)?;
+        let metadata_checksum = word(data, entry + 28)?;
+        let size = size_word as usize;
+        let expanded_size = expanded_word as usize;
         let end =
             packed_pos.checked_add(size).ok_or(Error::Invalid("WBI section size overflow"))?;
         expanded_total = expanded_total
@@ -172,17 +188,27 @@ pub fn parse(data: &[u8]) -> Result<Image> {
         {
             return Err(Error::Invalid("WBI section outside declared data region"));
         }
+        let metadata_checksum_verified = section_metadata_checksum([
+            physical_address,
+            size_word,
+            checksum,
+            flags,
+            expanded_word,
+            virtual_address,
+            padding,
+        ]) == metadata_checksum;
         sections.push(Section {
             index,
-            physical_address: word(data, entry)?,
-            virtual_address: word(data, entry + 20)?,
+            physical_address,
+            virtual_address,
             compressed_offset: packed_pos,
             compressed_size: size,
             expanded_size,
-            checksum: word(data, entry + 8)?,
-            flags: word(data, entry + 12)?,
-            padding: word(data, entry + 24)?,
-            metadata_checksum: word(data, entry + 28)?,
+            checksum,
+            flags,
+            padding,
+            metadata_checksum,
+            metadata_checksum_verified,
         });
         packed_pos = end;
     }
@@ -333,6 +359,14 @@ fn wbi_xor_checksum(bytes: &[u8]) -> u32 {
     })
 }
 
+/// XOR of a section descriptor's seven non-checksum words, seeded
+/// `0x0f0f0f0f` — the same algorithm `parse` uses to verify
+/// `metadata_checksum` on the way in, reused here on the way out so the
+/// two directions can never silently disagree.
+fn section_metadata_checksum(words: [u32; 7]) -> u32 {
+    words.iter().fold(0x0f0f_0f0f, |sum, word| sum ^ word)
+}
+
 /// Replace one existing WBI section with same-length decoded bytes.
 ///
 /// The target section is re-encoded using literal `0x0f` tokens, then its
@@ -422,7 +456,7 @@ pub fn replace_section_contents(
                 section.virtual_address,
                 section.padding,
             ];
-            let metadata = words.iter().fold(0x0f0f_0f0f, |sum, word| sum ^ word);
+            let metadata = section_metadata_checksum(words);
             for word in words.into_iter().chain([metadata]) {
                 table.extend_from_slice(&word.to_le_bytes());
             }
@@ -692,6 +726,21 @@ mod tests {
         assert_eq!(decode_section(&patched, &after.sections[0]).unwrap(), b"hEllo");
         assert_eq!(patched.len() % after.header.sector_size as usize, 0);
         assert_eq!(after.sections[0].compressed_size, 512);
+    }
+
+    #[test]
+    fn metadata_checksum_is_verified_after_a_patch_but_not_on_a_bare_fixture() {
+        // The synthetic fixture leaves metadata_checksum zeroed, which does
+        // not match the real XOR of a nonzero physical address — parse must
+        // report that honestly rather than assume it is fine.
+        let original = fixture(b"hello", 0x8100_0000);
+        assert!(!parse(&original).unwrap().sections[0].metadata_checksum_verified);
+
+        // replace_section_contents (via flip_section_byte) recomputes the
+        // metadata checksum using the same algorithm parse now verifies
+        // with, so the rebuilt candidate must check out.
+        let patched = flip_section_byte(&original, 0, 0, 1).unwrap();
+        assert!(parse(&patched).unwrap().sections[0].metadata_checksum_verified);
     }
 
     #[test]
