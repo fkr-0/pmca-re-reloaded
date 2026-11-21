@@ -327,6 +327,32 @@ pub fn extend_children(
     Ok(ChildArrayPlan { bytes, count })
 }
 
+/// A host-only plan for one additional menu item, appended to an existing
+/// child array, intended for eventually launching `oshd`.
+///
+/// This only builds bytes; it does not identify a real parent item in a
+/// live Sony menu tree, and it does not resolve what `exec_type` value
+/// would actually dispatch to a handler that starts `oshd` — that mapping
+/// was never established (the select/dispatch investigation was parked
+/// after `PAS_MenuPopup::actionKeyInput`'s two live branches turned out to
+/// be cursor/focus handling, not item execution). It also supplies no
+/// display label: the verified 40-byte prefix has no string field, and a
+/// label would live in opaque bytes or a separate UXC resource, neither
+/// decoded. `id` and `exec_type` are caller-supplied, not invented, because
+/// no evidence assigns either value to "oshd" specifically.
+pub fn plan_oshd_launcher_item(
+    existing_children: &[u8],
+    existing_count: u8,
+    id: i32,
+    exec_type: u8,
+) -> Result<ChildArrayPlan, MenuError> {
+    extend_children(
+        existing_children,
+        existing_count,
+        MenuItemRecord::synthetic_leaf(id, exec_type),
+    )
+}
+
 /// Runtime handle supplied by a future, separately qualified Sony adapter.
 ///
 /// It is deliberately opaque: target addresses must never be confused with
@@ -526,6 +552,27 @@ mod tests {
         );
         let full = vec![0; usize::from(u8::MAX) * abi::ITEM_STRIDE];
         assert_eq!(extend_children(&full, u8::MAX, item), Err(MenuError::CountOverflow));
+    }
+
+    #[test]
+    fn oshd_launcher_plan_appends_without_resolving_dispatch() {
+        let first = MenuItemRecord::synthetic_leaf(10, 1);
+        let existing = serialize_children(&[first]);
+
+        let plan = plan_oshd_launcher_item(&existing, 1, 9001, 0x7f).unwrap();
+
+        assert_eq!(plan.count, 2);
+        assert_eq!(&plan.bytes[..existing.len()], existing.as_slice());
+        let items = parse_children_exact(&plan.bytes, plan.count).unwrap();
+        assert_eq!(items[0], first);
+        assert_eq!(items[1].id, 9001);
+        assert_eq!(items[1].exec_type, 0x7f);
+        assert_eq!(items[1].child_count, 0);
+
+        // Still no claim that this reaches a live tree or does anything
+        // when selected: the capability snapshot is unchanged by this
+        // convenience function.
+        assert!(!MenuCapabilities::evidenced().insert_new_item);
     }
 
     #[test]
