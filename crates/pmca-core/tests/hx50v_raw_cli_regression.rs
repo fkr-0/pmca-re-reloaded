@@ -104,6 +104,12 @@ fn pair(a: &Value, b: &Value) -> Value {
         "strict_hx50v_snapshot_gate_evaluated",
         "atomic_hardware_snapshot_proven",
         "nflash5_device_write_eligible",
+        "sony_hook_qualified",
+        "real_bounded_drain",
+        "atomic_mapping_epoch",
+        "durable_restore",
+        "independent_cold_rescue",
+        "wbi_write_eligible",
     ] {
         assert_eq!(v[key], false, "{key}");
     }

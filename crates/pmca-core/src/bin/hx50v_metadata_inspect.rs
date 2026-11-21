@@ -16,6 +16,8 @@ use serde_json::json;
 #[serde(deny_unknown_fields)]
 struct Geometry {
     physical_blocks: u16,
+    #[serde(default)]
+    logical_blocks: Option<u16>,
     userarea: u16,
     driver_sector_bytes: u32,
     driver_block_bytes: u32,
@@ -78,6 +80,29 @@ mod tests {
         let capture: Capture = serde_json::from_value(value).unwrap();
         assert!(!capture.device_write_eligible);
         assert!(!capture.oob_layout_equivalence_proven);
+    }
+
+    #[test]
+    fn logical_extent_v2_is_observed_without_padding_or_write_promotion() {
+        let mut value = fixture();
+        value["schema"] = json!("hx50v.raw-metadata-capture.v2");
+        value["geometry"]["logical_blocks"] = json!(12);
+        for bracket in ["tables_before", "tables_after"] {
+            value[bracket]["lpt"] = json!(vec![UNMAPPED; 12]);
+        }
+        for bracket in ["query_statuses_before", "query_statuses_after"] {
+            value[bracket]["logical_block_query_status"] = json!(0);
+            value[bracket]["table_length_samples"] = json!([12, 12, 0, 0, 0, 0]);
+        }
+        let capture: Capture = serde_json::from_value(value.clone()).unwrap();
+        let (messages, ownership) = check_capture(&capture);
+        assert!(!ownership);
+        assert!(!capture.device_write_eligible);
+        assert!(messages.iter().all(|m| !m.contains("table extent")
+            && !m.contains("query/copy/length")
+            && !m.contains("unsupported schema")));
+        value["geometry"]["logical_blocks"] = json!(0);
+        assert!(issues(value).join(" ").contains("physical count/floor"));
     }
 
     #[test]
@@ -144,6 +169,8 @@ struct Status {
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct QueryStatuses {
+    #[serde(default)]
+    logical_block_query_status: Option<i32>,
     geometry_and_clock_statuses: Vec<i32>,
     table_copy_statuses: Vec<i32>,
     table_length_query_statuses: Vec<i32>,
@@ -218,8 +245,15 @@ fn hex_64(s: &str) -> Option<[u8; 64]> {
     Some(raw)
 }
 
-fn check_table(label: &str, t: &Tables, count: u16, floor: u16, issues: &mut Vec<String>) -> bool {
-    if t.lpt.len() != usize::from(count)
+fn check_table(
+    label: &str,
+    t: &Tables,
+    count: u16,
+    logical: u16,
+    floor: u16,
+    issues: &mut Vec<String>,
+) -> bool {
+    if t.lpt.len() != usize::from(logical)
         || t.free.len() != t.free_count
         || t.bad.len() != t.bad_count
     {
@@ -269,22 +303,34 @@ fn check_table(label: &str, t: &Tables, count: u16, floor: u16, issues: &mut Vec
     }
     // This calls the existing Rust checker with *no invented reservation IDs*.
     // A failure may mean unknown factory reservations, not actual corruption.
-    validate_mapping_ownership(MappingOwnership {
-        physical_count: count,
-        scan_floor: floor,
-        lpt: &t.lpt,
-        free: &t.free,
-        bad: &t.bad,
-        reserved: &[],
-    })
-    .is_ok()
+    // The strict Snapshot gate requires a separately qualified physical-sized
+    // map. Never pad an observed shorter logical map to manufacture that input.
+    logical == count
+        && validate_mapping_ownership(MappingOwnership {
+            physical_count: count,
+            scan_floor: floor,
+            lpt: &t.lpt,
+            free: &t.free,
+            bad: &t.bad,
+            reserved: &[],
+        })
+        .is_ok()
 }
 
 fn check_capture(c: &Capture) -> (Vec<String>, bool) {
     let mut issues = Vec::new();
     let count = c.geometry.physical_blocks;
     let floor = c.geometry.userarea;
-    if c.schema != "hx50v.raw-metadata-capture.v1"
+    let v2 = c.schema == "hx50v.raw-metadata-capture.v2";
+    let logical = c.geometry.logical_blocks.unwrap_or(count);
+    let schema_valid = match c.schema.as_str() {
+        "hx50v.raw-metadata-capture.v1" => c.geometry.logical_blocks.is_none(),
+        "hx50v.raw-metadata-capture.v2" => c.geometry.logical_blocks.is_some(),
+        _ => false,
+    };
+    if !schema_valid
+        || logical == 0
+        || logical > count
         || !(14..=4096).contains(&count)
         || floor < 14
         || floor >= count
@@ -310,7 +356,22 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
     for (label, status) in
         [("before", &c.query_statuses_before), ("after", &c.query_statuses_after)]
     {
+        let tables = if label == "before" { &c.tables_before } else { &c.tables_after };
+        let expected = if v2 {
+            vec![
+                u32::from(logical),
+                u32::from(logical),
+                tables.free_count as u32,
+                tables.free_count as u32,
+                tables.bad_count as u32,
+                tables.bad_count as u32,
+            ]
+        } else {
+            vec![u32::from(count); 6]
+        };
         if status.geometry_and_clock_statuses.len() != 7
+            || (v2 && status.logical_block_query_status != Some(0))
+            || (!v2 && status.logical_block_query_status.is_some())
             || status.table_copy_statuses.len() != 3
             || status.table_length_query_statuses.len() != 6
             || status.table_length_samples.len() != 6
@@ -320,15 +381,15 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
                 .chain(&status.table_copy_statuses)
                 .chain(&status.table_length_query_statuses)
                 .any(|&v| v != 0)
-            || status.table_length_samples.iter().any(|&v| v != u32::from(count))
+            || status.table_length_samples != expected
             || status.copy_canary_status != 0
             || !status.all_statuses_clean
         {
             issues.push(format!("{label}: query/copy/length status not clean"));
         }
     }
-    let b = check_table("before", &c.tables_before, count, floor, &mut issues);
-    let a = check_table("after", &c.tables_after, count, floor, &mut issues);
+    let b = check_table("before", &c.tables_before, count, logical, floor, &mut issues);
+    let a = check_table("after", &c.tables_after, count, logical, floor, &mut issues);
     if c.tables_before != c.tables_after {
         issues.push("tables changed within sweep".into());
     }
@@ -440,7 +501,13 @@ fn run(args: &[String]) -> Result<(), String> {
             "chip_id": null, "ecc_status": null, "table_epoch": null,
             "strict_hx50v_snapshot_gate_evaluated": false,
             "atomic_hardware_snapshot_proven": false,
-            "nflash5_device_write_eligible": false
+            "nflash5_device_write_eligible": false,
+            "sony_hook_qualified": false,
+            "real_bounded_drain": false,
+            "atomic_mapping_epoch": false,
+            "durable_restore": false,
+            "independent_cold_rescue": false,
+            "wbi_write_eligible": false
         })
     );
     if clean { Ok(()) } else { Err("raw capture validation failed (see JSON issues)".into()) }
