@@ -83,8 +83,12 @@ pub struct WbiSection {
     pub flags: u32,
     /// The table's section checksum; not checked, its algorithm is not known.
     pub checksum_unverified: String,
-    /// The table's metadata checksum; not checked either.
-    pub metadata_checksum_unverified: String,
+    /// The table's metadata checksum.
+    pub metadata_checksum: String,
+    /// Whether `metadata_checksum` matches the XOR of this section's other
+    /// descriptor words. Unlike `checksum_unverified`, this one's algorithm
+    /// is known and is checked by the parser itself, not computed here.
+    pub metadata_checksum_verified: bool,
     /// SHA-256 of the unpacked section.
     pub sha256: String,
 }
@@ -257,7 +261,8 @@ fn section_view(l: &Localizer, data: &[u8], s: &Section) -> Result<WbiSection> {
         expanded_size: s.expanded_size,
         flags: s.flags,
         checksum_unverified: format!("{:#010x}", s.checksum),
-        metadata_checksum_unverified: format!("{:#010x}", s.metadata_checksum),
+        metadata_checksum: format!("{:#010x}", s.metadata_checksum),
+        metadata_checksum_verified: s.metadata_checksum_verified,
         sha256: hex(&digest),
     })
 }
