@@ -6,6 +6,19 @@ allowed to turn self-reported metadata into physical write authority.
 
 ## Evidence integrated on 2026-11-21
 
+The seven-lane consolidated OpenShutter checkpoint is
+`docs/HX50V-WBI-SEVEN-LANE-INTEGRATION-20261121.md` in the parent
+OpenShutter repository.
+It indexes the original Sony ticket, updater-only boundary, NAND cutpoint
+recovery, atomic mapping epoch, protected ID8, independent cold rescue and
+physical flush return reports. Two synthetic host oracles (NAND recovery and
+atomic epoch) have independently reproduced counterexamples and must not be
+treated as verified until their separate correction is accepted. The
+conservative physical floor 14 is **host policy**, not a Sony EXBL floor.
+`stop_resume_fence_proven=false` and
+`physical_bootstrap_exclusion_verified=false` are additional explicit gates;
+they do not replace the existing `real_bounded_drain=false` invariant.
+
 The Sony HX50V FW1.00 original binary reports in the sibling OpenShutter
 repository `../docs/` establish the following boundaries:
 
