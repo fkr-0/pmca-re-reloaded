@@ -57,6 +57,39 @@ chip/page/spare translation and valid remap epoch remain UNKNOWN.
 
 ## Verification
 
+### Round-2 evidence ledger (host-only, 2026-11-21)
+
+These source reports are in the **parent OpenShutter `../docs/`**; PMCA is a
+separate Git repository. Original-byte evidence must not be treated as live
+Sony adapter or physical NAND qualification.
+
+| Gate | Source and evidence grade | Reproduced limit / missing proof |
+| --- | --- | --- |
+| Stop/resume | `HX50V-WBI-GATE-02-DRAIN-RESUME-20261121.md` — **actual compiled portable-C counterexample** | A same-generation stale resume after a late park reopens `UT_RUNNING`. Strict per-command ticket/delivery oracle is a *proposal*, not a reviewed core fix. |
+| Sony native receipt | `HX50V-TRACE2-QUEUE-CANCEL-20261121.md`, `HX50V-WBI-M2-ADAPTER-CONTRACT-20261121.md` — **MAIN original bytes/relocations** | Four-byte zero ACK on queue `0x009101ba` carries no worker/generation/command identity; count-only stop, resume queue `0x009101b6`, unbounded `osal_rcv_msg_tmo(-1)`. Three actual worker-to-queue bindings, drain, cancellation and safe receipt fencing UNKNOWN. |
+| Callback slot | `HX50V-TRACE2-CALLBACK-ALIASES-20261121.md` — **bounded original alias witness** | Setter `c3526a28` aliases `c3c6e918`; LIRO memcpy overlaps it, archived source `c3a60cc0` contains zero. Complete writers, common lock/barrier, callback/sync/free retirement and restore UNKNOWN. Historic zero callback argument is not setter-write proof. |
+| Atomic mapping | `HX50V-TRACE2-MMS-INNER-LOCK-20261121.md` — **original MAIN/updater ELF** | Different request/ioctl outer locks; no direct getter-local lock; FREE/BAD append separately stores element and count. Indirect exclusion not disproved, but no single LPT/FREE/BAD epoch proved. Duplicate snapshots do not eliminate ABA/OOB/ECC risk. |
+| Controller/ECC | `HX50V-TRACE2-CONTROLLER-STATUS-20261121.md` — **original-byte mask oracle** | Status `+0x88` `0x8888→0x0404`, `0x2222→0x0804`; `+0x20` `0x5555→0x0008` are *software folds*, NOT verified corrected/uncorrectable ECC or program/erase meanings. IRQ completion is not persistence. |
+| EXBL/physical | `HX50V-TRACE2-EXBL-INTEGRITY-20261121.md`, `HX50V-FU-BOOTSTRAP-PHYSICAL-CE698A5F-20261121.md` — **Loader2/updater bytes** | EXBL `+0x14` floor lacks proven positive bound; remap can append old FREE ID without renewed floor; OOB `+0x26` LPT index lacks local limit. Updater fallback scans 0..13, not full physical ownership. ID 8, ROM EXBL writer, chip/page/spare, OOB phase and same-boot epoch UNKNOWN. Floor 14 is only a conservative policy. |
+| Durable restore | `HX50V-WBI-GATE-04-DURABILITY-20261121.md` — **updater/kernel chain and synthetic nine-case design matrix** | `write/fsync` can acknowledge buffered writeback; `mms_sync` forces zero, close discards `sync_blockdev` error and BLKFLSBUF masks errors. No return-checked physical fence for data/LPT/FREE/BAD/OOB/EXBL, nor independent cold rescue. Nine tests do NOT qualify physical NAND. |
+
+MAIN `unidrv1.ko` SHA256
+`8a25c5045e6b08e4abf8739324612d72f7d9a0944317f40138d9642fb7bede69`
+and updater `unidrv1.ko` SHA256
+`39df5124f007c0f2e5d2573d4f540d2232dc0f089e5d09a2bc982d4039e1040e`
+are distinct ARM ET_REL `.text+offset` address domains, not loaded VAs;
+Loader2 Thumb base `0xa01f0000`, av-cam image base `0xc3441000`, LIRO
+relocations and MENO register addresses also require separation.
+
+**Fail-closed invariant:** `sony_hook_qualified=false`,
+`real_bounded_drain=false`, `atomic_mapping_epoch=false`,
+`durable_restore=false`, `independent_cold_rescue=false`,
+`wbi_write_eligible=false`. No clean Rust decode or duplicate snapshot
+promotes write readiness. A concurrent portable-C repair is not credited
+without an independent review checkpoint.
+
+### Reproduction
+
     cargo test --offline -p pmca-core --bin hx50v_capture_v2_inspect --bin hx50v_metadata_inspect
     cargo test --offline -p pmca-core --test hx50v_capture_v3_regression
     cargo test --offline -p pmca-core --test hx50v_raw_cli_regression
