@@ -17,6 +17,10 @@ fn byte_flip_preserves_all_other_real_sections() {
     for (index, section) in before.sections.iter().enumerate() {
         assert!(section.metadata_checksum_verified, "section {index} metadata checksum");
     }
+    // Same cross-check for the header: this image's flags have
+    // WBI_NOT_KERNEL_RO clear, and the earlier Python decoder already
+    // confirmed kern_cksum sits unchanged at the INIT_CKSUM seed.
+    assert_eq!(before.header.kernel_checksum_verified, Some(true));
 
     // Small section limits growth while still using a real section from the
     // archived image. The patch operation only constructs a host Vec<u8>.

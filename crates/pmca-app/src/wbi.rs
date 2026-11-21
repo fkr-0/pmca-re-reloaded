@@ -59,8 +59,12 @@ pub struct WbiHeader {
     pub kernel_start: String,
     /// Kernel length.
     pub kernel_size: u32,
-    /// The header's kernel checksum; its algorithm is not known, so it is not checked.
-    pub kernel_checksum_unverified: String,
+    /// The header's kernel checksum.
+    pub kernel_checksum: String,
+    /// Whether `kernel_checksum` matches the parser's check, when that
+    /// check applies. `None` when Sony's writer would have recalculated
+    /// it, which this parser does not attempt to verify.
+    pub kernel_checksum_verified: Option<bool>,
 }
 
 /// One memory section of a WBI1 image.
@@ -146,7 +150,8 @@ pub fn inspect(l: &Localizer, path: &Path) -> Result<WbiReport> {
             expanded_bytes: h.expanded_size,
             kernel_start: format!("{:#010x}", h.kernel_start),
             kernel_size: h.kernel_size,
-            kernel_checksum_unverified: format!("{:#010x}", h.kernel_checksum),
+            kernel_checksum: format!("{:#010x}", h.kernel_checksum),
+            kernel_checksum_verified: h.kernel_checksum_verified,
         },
         sections,
     })

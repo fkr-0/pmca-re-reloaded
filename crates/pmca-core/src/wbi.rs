@@ -21,6 +21,20 @@ const VERSION: u32 = 0x2006_0224;
 const MAX_SECTIONS: usize = 512;
 const MAX_EXPANDED: usize = 512 * 1024 * 1024;
 const MAX_SECTION: usize = 64 * 1024 * 1024;
+// Real flag bit values and names, from the recovered GPL source
+// (`arch/arm/include/asm/mach/warmboot.h:53-56`). WBI_COMPRESS alone only
+// means "a pluggable compressor was used" — Sony's own writer can select
+// a different, hardware-assisted compressor, not just LZ77. This crate's
+// decode_section only implements the LZ77 variant, so parse requires both
+// bits rather than just WBI_COMPRESS, which previously let a
+// non-LZ77-compressed image through to a decoder that cannot handle it.
+const WBI_COMPRESS: u32 = 0x01;
+const WBI_NOT_KERNEL_RO: u32 = 0x02;
+const WBI_CKSUM: u32 = 0x04;
+const WBI_LZ77_COMPRESS: u32 = 0x08;
+/// The XOR seed Sony's writer uses for every checksum in this format
+/// (`arch/arm/common/wbi.h:30`, `#define INIT_CKSUM(cksum) ... = 0x0F0F0F0F`).
+const INIT_CKSUM: u32 = 0x0f0f_0f0f;
 /// Sony's real captured WBI sections store one independent LZ77 block per
 /// memory page, not one continuous stream per section and not blocks sized
 /// up to the token grammar's u16 maximum — verified against all 165
@@ -34,7 +48,9 @@ const PAGE_SIZE: usize = 4096;
 pub struct Header {
     /// Number of entries in the section table.
     pub sections: u32,
-    /// Image flags; bit zero means LZ77-compressed.
+    /// Image flags. `WBI_COMPRESS` (bit 0) means a pluggable compressor was
+    /// used; `WBI_LZ77_COMPRESS` (bit 3) means specifically the LZ77
+    /// variant this crate decodes, not compression in general.
     pub flags: u32,
     /// ARM resume vector, not an image creation date.
     pub resume_vector: u32,
@@ -48,8 +64,16 @@ pub struct Header {
     pub kernel_start: u32,
     /// Kernel image length.
     pub kernel_size: u32,
-    /// Original kernel checksum field (not yet independently characterized).
+    /// Original kernel checksum field.
     pub kernel_checksum: u32,
+    /// Whether `kernel_checksum` matches what Sony's writer leaves it at
+    /// when `WBI_NOT_KERNEL_RO` (flag bit `0x02`) is clear: the unmodified
+    /// `INIT_CKSUM` seed, never recalculated
+    /// (`arch/arm/common/warm.c:977-985` in the recovered GPL source).
+    /// `None` when that bit is set, because verifying the recalculated
+    /// value would require locating and XORing the actual kernel image
+    /// bytes, which this parser does not attempt.
+    pub kernel_checksum_verified: Option<bool>,
     /// Total size of decompressed memory segments.
     pub expanded_size: u32,
 }
@@ -113,19 +137,25 @@ pub fn parse(data: &[u8]) -> Result<Image> {
     if data.len() < HEADER_BYTES {
         return Err(Error::OutOfBounds { context: "WBI header" });
     }
+    let flags = word(data, 8)?;
+    let kernel_checksum = word(data, 36)?;
     let h = Header {
         sections: word(data, 4)?,
-        flags: word(data, 8)?,
+        flags,
         resume_vector: word(data, 12)?,
         version: word(data, 16)?,
         sector_size: word(data, 20)?,
         compressed_size: word(data, 24)?,
         kernel_start: word(data, 28)?,
         kernel_size: word(data, 32)?,
-        kernel_checksum: word(data, 36)?,
+        kernel_checksum,
+        kernel_checksum_verified: (flags & WBI_NOT_KERNEL_RO == 0)
+            .then_some(kernel_checksum == INIT_CKSUM),
         expanded_size: word(data, 40)?,
     };
-    if h.version != VERSION || h.flags & 1 == 0 {
+    if h.version != VERSION
+        || h.flags & (WBI_COMPRESS | WBI_LZ77_COMPRESS) != WBI_COMPRESS | WBI_LZ77_COMPRESS
+    {
         return Err(Error::Invalid("WBI version or compression mode"));
     }
     let count = usize::try_from(h.sections).map_err(|_| Error::Invalid("WBI section count"))?;
@@ -354,7 +384,7 @@ fn sector_round(size: usize, sector: usize) -> Result<usize> {
 }
 
 fn wbi_xor_checksum(bytes: &[u8]) -> u32 {
-    bytes.chunks_exact(4).fold(0x0f0f_0f0f, |sum, word| {
+    bytes.chunks_exact(4).fold(INIT_CKSUM, |sum, word| {
         sum ^ u32::from_le_bytes([word[0], word[1], word[2], word[3]])
     })
 }
@@ -364,7 +394,7 @@ fn wbi_xor_checksum(bytes: &[u8]) -> u32 {
 /// `metadata_checksum` on the way in, reused here on the way out so the
 /// two directions can never silently disagree.
 fn section_metadata_checksum(words: [u32; 7]) -> u32 {
-    words.iter().fold(0x0f0f_0f0f, |sum, word| sum ^ word)
+    words.iter().fold(INIT_CKSUM, |sum, word| sum ^ word)
 }
 
 /// Replace one existing WBI section with same-length decoded bytes.
@@ -383,7 +413,7 @@ pub fn replace_section_contents(
     replacement: &[u8],
 ) -> Result<Vec<u8>> {
     let image = parse(original)?;
-    if image.header.flags & 0x09 != 0x09 {
+    if image.header.flags & (WBI_COMPRESS | WBI_LZ77_COMPRESS) != WBI_COMPRESS | WBI_LZ77_COMPRESS {
         return Err(Error::Invalid("WBI image is not in the supported compressed LZ77 mode"));
     }
     let target = image.sections.get(section_index).ok_or(Error::Invalid("WBI section index"))?;
@@ -438,7 +468,7 @@ pub fn replace_section_contents(
             .ok_or(Error::Invalid("WBI stored extent overflow"))?;
 
         if is_target {
-            let checksum = if image.header.flags & 0x04 != 0 {
+            let checksum = if image.header.flags & WBI_CKSUM != 0 {
                 wbi_xor_checksum(replacement)
             } else {
                 // Sony's writer skips source-data checksum recalculation when
@@ -807,6 +837,39 @@ mod tests {
         assert!(parse(&[0u8; 512]).is_err());
         bytes[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn rejects_compressed_but_non_lz77_images() {
+        // WBI_COMPRESS set, WBI_LZ77_COMPRESS clear: a real, documented
+        // combination (Sony's other registered compressor), but one this
+        // crate's decode_section cannot handle. parse must reject it at
+        // the header, not let it through to a decoder that will misread it.
+        let mut bytes = fixture(b"hello", 0x8100_0000);
+        bytes[8..12].copy_from_slice(&WBI_COMPRESS.to_le_bytes());
+        assert!(parse(&bytes).is_err());
+    }
+
+    #[test]
+    fn kernel_checksum_verified_reflects_the_not_kernel_ro_gate() {
+        // Bit clear: Sony's writer never recalculates kernel_checksum, so
+        // it should still hold the INIT_CKSUM seed. The bare fixture leaves
+        // the field zeroed, so this must report Some(false) honestly, not
+        // silently pass.
+        let original = fixture(b"hello", 0x8100_0000);
+        assert_eq!(parse(&original).unwrap().header.kernel_checksum_verified, Some(false));
+
+        let mut seeded = original.clone();
+        seeded[36..40].copy_from_slice(&INIT_CKSUM.to_le_bytes());
+        assert_eq!(parse(&seeded).unwrap().header.kernel_checksum_verified, Some(true));
+
+        // Bit set: recalculation requires locating and XORing the actual
+        // kernel bytes, which this parser does not attempt, regardless of
+        // whatever value happens to be sitting in the field.
+        let mut not_kernel_ro = seeded;
+        not_kernel_ro[8..12]
+            .copy_from_slice(&(WBI_COMPRESS | WBI_LZ77_COMPRESS | WBI_NOT_KERNEL_RO).to_le_bytes());
+        assert_eq!(parse(&not_kernel_ro).unwrap().header.kernel_checksum_verified, None);
     }
 
     #[test]
