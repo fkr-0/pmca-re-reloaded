@@ -450,7 +450,12 @@ pub fn replace_section_contents(
                 u32::try_from(new_target_extent)
                     .map_err(|_| Error::Invalid("WBI section extent exceeds ARM32"))?,
                 checksum,
-                0,
+                // Preserve the original per-section flags rather than
+                // assuming they are always zero; every real section
+                // observed so far does hold zero here, but that is this
+                // target section's own original value, not a format
+                // invariant we have independently proven.
+                section.flags,
                 u32::try_from(section.expanded_size)
                     .map_err(|_| Error::Invalid("WBI expanded size exceeds ARM32"))?,
                 section.virtual_address,
@@ -767,12 +772,32 @@ mod tests {
             section.physical_address,
             section.compressed_size as u32,
             checksum,
-            0,
+            section.flags,
             section.expanded_size as u32,
             section.virtual_address,
             section.padding,
         ];
-        assert_eq!(metadata, words.iter().fold(0x0f0f_0f0f, |sum, word| sum ^ word));
+        assert_eq!(metadata, section_metadata_checksum(words));
+    }
+
+    #[test]
+    fn replace_section_preserves_nonzero_section_flags() {
+        // Every real section observed so far has flags=0, but the rebuild
+        // path previously hardcoded 0 into the rebuilt descriptor instead
+        // of preserving whatever the original section's flags actually
+        // were — silently discarding the field for any image where it is
+        // ever nonzero. Prove that is fixed with a synthetic nonzero value.
+        let raw = b"hello";
+        let mut original = fixture(raw, 0x8100_0000);
+        let stored_size = sector_round(encode_literal_section(raw).unwrap().len(), 512).unwrap();
+        let table_start = 512 + stored_size;
+        original[table_start + 12..table_start + 16].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(parse(&original).unwrap().sections[0].flags, 7);
+
+        let patched = flip_section_byte(&original, 0, 0, 1).unwrap();
+        let after = parse(&patched).unwrap();
+        assert_eq!(after.sections[0].flags, 7);
+        assert!(after.sections[0].metadata_checksum_verified);
     }
 
     #[test]
