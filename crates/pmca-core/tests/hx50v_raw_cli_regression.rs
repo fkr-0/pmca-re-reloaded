@@ -22,6 +22,19 @@ impl Temp {
         self.0.join(n)
     }
 }
+#[test]
+fn overlapping_capture_intervals_are_rejected_even_when_observations_match() {
+    let t = Temp::new();
+    let a = t.file("a.json");
+    let b = t.file("b.json");
+    write(&a, &fixture());
+    write(&b, &fixture());
+    let out = invoke(&a, &b);
+    assert_eq!(out.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["observations_match"], true);
+    assert!(issue(&report).contains("captures are not time-separated"));
+}
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -36,17 +49,23 @@ fn fixture() -> Value {
         json!({"lpt":vec![65535_u16;16],"free":[14,15],"bad":[],"free_count":2,"bad_count":0});
     let records: Vec<_> = (0..16)
         .map(|id| {
-            json!({"physical_id":id,"main_hex":null,
+            json!({"physical_id":id,"monotonic_start_ns":id*10,
+        "monotonic_end_ns":id*10+5,"main_hex":null,
         "oob_hex":"00".repeat(64),"main_status":null,"oob_statuses":[status,status,status,status],
         "raw_buffers_valid":true,"ecc_status":null})
         })
         .collect();
     json!({"schema":"hx50v.raw-metadata-capture.v1","boot_id":"synthetic",
-        "geometry":{"physical_blocks":16,"userarea":14},"tables_before":tables,"tables_after":tables,
+        "geometry":{"physical_blocks":16,"userarea":14,"driver_sector_bytes":512,
+            "driver_block_bytes":131072,"physical_page_bytes":null,"physical_spare_bytes":null},
+        "geometry_unchanged_within_capture":true,"tables_unchanged_within_capture":true,
+        "tables_before":tables,"tables_after":tables,
         "query_statuses_before":query,"query_statuses_after":query,"records":records,
-        "complete":true,"reader_status":0,"chip_id":null,"table_epoch":null,"table_origin":null,
+        "complete":true,"reads_clean":true,"monotonic_start_ns":0,"monotonic_end_ns":160,
+        "raw_sha256":"a".repeat(64),"reader_status":0,
+        "chip_id":null,"table_epoch":null,"table_origin":null,
         "oob_layout_equivalence_proven":false,"writer_quiescence_proven":false,
-        "atomic_snapshot_proven":false,"device_write_eligible":false})
+        "atomic_snapshot_proven":false,"metadata_gate_ready":false,"device_write_eligible":false})
 }
 fn invoke(a: &Path, b: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_hx50v_metadata_inspect")).arg(a).arg(b).output().unwrap()
@@ -58,8 +77,24 @@ fn pair(a: &Value, b: &Value) -> Value {
     let t = Temp::new();
     let p = t.file("one.json");
     let q = t.file("two.json");
+    let mut b = b.clone();
+    if let Some(start) = b["monotonic_start_ns"].as_u64() {
+        b["monotonic_start_ns"] = json!(start + 200);
+    }
+    if let Some(end) = b["monotonic_end_ns"].as_u64() {
+        b["monotonic_end_ns"] = json!(end + 200);
+    }
+    if let Some(records) = b["records"].as_array_mut() {
+        for row in records {
+            for key in ["monotonic_start_ns", "monotonic_end_ns"] {
+                if let Some(value) = row[key].as_u64() {
+                    row[key] = json!(value + 200);
+                }
+            }
+        }
+    }
     write(&p, a);
-    write(&q, b);
+    write(&q, &b);
     let o = invoke(&p, &q);
     assert!(o.status.success() || o.status.code() == Some(2), "expected structured report: {o:?}");
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -96,7 +131,47 @@ fn mutate(pointer: &str, value: Value) -> Value {
 }
 #[test]
 fn synthetic_baseline_never_approves_hardware() {
-    assert_eq!(pair(&fixture(), &fixture())["observations_match"], true);
+    let a = fixture();
+    let mut b = fixture();
+    b["monotonic_start_ns"] = json!(200);
+    b["monotonic_end_ns"] = json!(360);
+    for (i, record) in b["records"].as_array_mut().unwrap().iter_mut().enumerate() {
+        record["monotonic_start_ns"] = json!(200 + i * 10);
+        record["monotonic_end_ns"] = json!(205 + i * 10);
+    }
+    b["raw_sha256"] = json!("b".repeat(64));
+    let report = pair(&a, &b);
+    assert_eq!(report["observations_match"], true);
+    assert!(!issue(&report).contains("captures are not time-separated"));
+}
+#[test]
+fn malformed_producer_geometry_status_timing_and_terminal_failure_refused() {
+    for (p, v) in [
+        ("/geometry/driver_sector_bytes", json!(1024)),
+        ("/geometry/driver_block_bytes", json!(3000)),
+        ("/geometry/physical_page_bytes", json!(2048)),
+        ("/geometry_unchanged_within_capture", json!(false)),
+        ("/tables_unchanged_within_capture", json!(false)),
+        ("/reads_clean", json!(false)),
+        ("/complete", json!(false)),
+        ("/records/0/monotonic_end_ns", json!(999)),
+        ("/records/1/monotonic_start_ns", json!(0)),
+        ("/raw_sha256", json!("broken")),
+        ("/metadata_gate_ready", json!(true)),
+    ] {
+        let bad = mutate(p, v);
+        assert!(!issue(&pair(&bad, &bad)).is_empty(), "{p}");
+    }
+    let mut failure = fixture();
+    failure["terminal_failure"] = json!({"reason":"read failed"});
+    let t = Temp::new();
+    let input = t.file("terminal.json");
+    let other = t.file("baseline.json");
+    write(&input, &failure);
+    write(&other, &fixture());
+    let output = invoke(&input, &other);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "unknown terminal failure must fail parsing");
 }
 #[test]
 fn invalid_counts_lengths_and_geometry_report_issues() {

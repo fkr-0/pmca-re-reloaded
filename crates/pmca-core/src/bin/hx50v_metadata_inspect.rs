@@ -17,6 +17,10 @@ use serde_json::json;
 struct Geometry {
     physical_blocks: u16,
     userarea: u16,
+    driver_sector_bytes: u32,
+    driver_block_bytes: u32,
+    physical_page_bytes: Option<u32>,
+    physical_spare_bytes: Option<u32>,
 }
 
 #[cfg(test)]
@@ -35,7 +39,9 @@ mod tests {
         let records: Vec<Value> = (0..16)
             .map(|id| {
                 json!({
-                    "physical_id": id, "main_hex": null, "main_status": null,
+                    "physical_id": id, "monotonic_start_ns": id * 10,
+                    "monotonic_end_ns": id * 10 + 5,
+                    "main_hex": null, "main_status": null,
                     "oob_hex": "00".repeat(64), "oob_statuses": [
                         {"syscall":0,"driver":0},{"syscall":0,"driver":0},
                         {"syscall":0,"driver":0},{"syscall":0,"driver":0}],
@@ -44,14 +50,20 @@ mod tests {
             })
             .collect();
         json!({"schema":"hx50v.raw-metadata-capture.v1", "boot_id":"boot",
-            "geometry":{"physical_blocks":16,"userarea":14},
+            "geometry":{"physical_blocks":16,"userarea":14,
+                "driver_sector_bytes":512,"driver_block_bytes":131072,
+                "physical_page_bytes":null,"physical_spare_bytes":null},
+            "geometry_unchanged_within_capture":true,
+            "tables_unchanged_within_capture":true,
             "tables_before":table, "tables_after":table,
             "query_statuses_before":statuses, "query_statuses_after":statuses,
-            "records":records, "complete":true, "reader_status":0,
+            "records":records, "complete":true, "reads_clean":true,
+            "monotonic_start_ns":0,"monotonic_end_ns":160,
+            "raw_sha256":"a".repeat(64),"reader_status":0,
             "chip_id":null, "table_epoch":null, "table_origin":null,
             "oob_layout_equivalence_proven":false,
             "writer_quiescence_proven":false, "atomic_snapshot_proven":false,
-            "device_write_eligible":false})
+            "metadata_gate_ready":false,"device_write_eligible":false})
     }
 
     fn issues(value: Value) -> Vec<String> {
@@ -144,6 +156,8 @@ struct QueryStatuses {
 #[serde(deny_unknown_fields)]
 struct Record {
     physical_id: u16,
+    monotonic_start_ns: u64,
+    monotonic_end_ns: u64,
     main_hex: Option<String>,
     oob_hex: String,
     main_status: Option<Status>,
@@ -158,12 +172,18 @@ struct Capture {
     schema: String,
     boot_id: String,
     geometry: Geometry,
+    geometry_unchanged_within_capture: bool,
+    tables_unchanged_within_capture: bool,
     tables_before: Tables,
     tables_after: Tables,
     query_statuses_before: QueryStatuses,
     query_statuses_after: QueryStatuses,
     records: Vec<Record>,
     complete: bool,
+    reads_clean: bool,
+    monotonic_start_ns: u64,
+    monotonic_end_ns: u64,
+    raw_sha256: String,
     reader_status: u32,
     chip_id: Option<String>,
     table_epoch: Option<String>,
@@ -171,6 +191,7 @@ struct Capture {
     oob_layout_equivalence_proven: bool,
     writer_quiescence_proven: bool,
     atomic_snapshot_proven: bool,
+    metadata_gate_ready: bool,
     device_write_eligible: bool,
 }
 
@@ -267,6 +288,11 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
         || !(14..=4096).contains(&count)
         || floor < 14
         || floor >= count
+        || c.geometry.driver_sector_bytes != 512
+        || !(2048..=1048576).contains(&c.geometry.driver_block_bytes)
+        || !c.geometry.driver_block_bytes.is_power_of_two()
+        || c.geometry.physical_page_bytes.is_some()
+        || c.geometry.physical_spare_bytes.is_some()
     {
         issues.push("unsupported schema or reported physical count/floor".into());
     }
@@ -276,6 +302,7 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
         || c.oob_layout_equivalence_proven
         || c.writer_quiescence_proven
         || c.atomic_snapshot_proven
+        || c.metadata_gate_ready
         || c.device_write_eligible
     {
         issues.push("unknown hardware fields were promoted to known/approved".into());
@@ -305,11 +332,29 @@ fn check_capture(c: &Capture) -> (Vec<String>, bool) {
     if c.tables_before != c.tables_after {
         issues.push("tables changed within sweep".into());
     }
-    if c.records.len() != usize::from(count) || !c.complete || c.reader_status != 0 {
+    if c.records.len() != usize::from(count)
+        || !c.complete
+        || !c.reads_clean
+        || c.reader_status != 0
+        || !c.geometry_unchanged_within_capture
+        || !c.tables_unchanged_within_capture
+        || c.tables_unchanged_within_capture != (c.tables_before == c.tables_after)
+        || c.monotonic_end_ns < c.monotonic_start_ns
+        || c.raw_sha256.len() != 64
+        || !c.raw_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
         issues.push("incomplete or failed sweep".into());
     }
     let mut seen = HashSet::new();
+    let mut previous_end = c.monotonic_start_ns;
     for (index, row) in c.records.iter().enumerate() {
+        if row.monotonic_start_ns < previous_end
+            || row.monotonic_end_ns < row.monotonic_start_ns
+            || row.monotonic_end_ns > c.monotonic_end_ns
+        {
+            issues.push(format!("physical {} timing invalid", row.physical_id));
+        }
+        previous_end = row.monotonic_end_ns;
         if !seen.insert(row.physical_id) {
             issues.push(format!("duplicate physical record {}", row.physical_id));
         }
@@ -358,13 +403,25 @@ fn run(args: &[String]) -> Result<(), String> {
     let (mut issues, first_ownership) = check_capture(&first);
     let (second_issues, second_ownership) = check_capture(&second);
     issues.extend(second_issues.into_iter().map(|s| format!("round2: {s}")));
+    if second.monotonic_start_ns <= first.monotonic_end_ns {
+        issues.push("captures are not time-separated".into());
+    }
     let same = first.boot_id == second.boot_id
         && first.geometry == second.geometry
         && first.tables_before == second.tables_before
         && first.tables_after == second.tables_after
         && first.query_statuses_before == second.query_statuses_before
         && first.query_statuses_after == second.query_statuses_after
-        && first.records == second.records;
+        && first.records.iter().zip(&second.records).all(|(a, b)| {
+            a.physical_id == b.physical_id
+                && a.main_hex == b.main_hex
+                && a.oob_hex == b.oob_hex
+                && a.main_status == b.main_status
+                && a.oob_statuses == b.oob_statuses
+                && a.raw_buffers_valid == b.raw_buffers_valid
+                && a.ecc_status == b.ecc_status
+        })
+        && first.records.len() == second.records.len();
     if !same {
         issues.push("observations differ between rounds".into());
     }

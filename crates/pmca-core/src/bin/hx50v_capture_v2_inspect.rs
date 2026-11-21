@@ -45,7 +45,7 @@ fn geometry(h: &[u32; 16]) -> Result<usize, Box<dyn Error>> {
         || h[4] != 512
         || !(2048..=1_048_576).contains(&h[5])
         || !h[5].is_power_of_two()
-        || h[5] % 512 != 0
+        || (h[5] & 511) != 0
         || h[6] == 0
         || h[6] >= h[3]
         || h[7] > h[3]
