@@ -1,7 +1,7 @@
 [package]
 name = "pmca-gui-tauri"
 description = "Tauri backend for the PMCA-RE RELOADED GUI."
-version = "1.13.0"
+version = "1.17.0"
 edition = "2024"
 # Tauri 2.12 needs 1.90; the root workspace declares the same.
 rust-version = "1.90"
@@ -37,6 +37,7 @@ tauri-plugin-dialog = "2"
 # Default features already use rustls (not native-tls/OpenSSL), matching the
 # rest of the project; the pubkey in tauri.conf verifies every downloaded update.
 tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
 
 [features]
 # Keeps `cargo test` usable without a webview present.

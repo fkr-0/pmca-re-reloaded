@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
   card,
+  clearStatusState,
   confirmed,
   make,
   showBusy,
@@ -280,7 +281,7 @@ export function cardSources(): HTMLElement {
     spellcheck: false,
   });
   const addButton = make("button", { className: "primary", i18n: "btn-source-add" });
-  const search = sourceSearch(false, () => void refresh().catch((e) => showError(status, e)));
+  const search = sourceSearch(true, () => void refresh().catch((e) => showError(status, e)));
 
   async function refresh(): Promise<void> {
     const state = await invoke<SourcesState>("sources_list");
@@ -377,4 +378,170 @@ export function cardSources(): HTMLElement {
     search.status,
     search.results,
   );
+}
+
+/** One field of the generated entry: a plain, untranslated placeholder names it, like `owner/repository` above. */
+function publishField(placeholder: string): HTMLInputElement {
+  return make("input", { type: "text", className: "path-input", placeholder, spellcheck: false });
+}
+
+/** A YAML double-quoted scalar: always safe, whatever the field contains. */
+function yamlScalar(value: string): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * A repository name turned into a valid plugin id (`^[a-z][a-z0-9-]{1,31}$`),
+ * for prefilling `package` once a kind of plugin has been chosen; apps have no
+ * such derivable default, since their package name comes from the APK
+ * manifest, not the repository's name.
+ */
+function slugifyPluginId(name: string): string {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
+  return /^[a-z]/.test(slug) ? slug : "";
+}
+
+/**
+ * Build a `pmca-source.yaml` entry from the form fields, leaving out anything
+ * left empty. `release` is left out entirely without both GitHub fields,
+ * matching the spec: the entry is then listed but cannot be installed.
+ */
+function buildSourceYaml(fields: Record<string, HTMLInputElement>, isPlugin: boolean): string {
+  const get = (name: string): string => fields[name].value.trim();
+  const lines = ["---"];
+  if (isPlugin) lines.push("kind: plugin");
+  for (const name of ["package", "name", "author", "desc", "homepage"]) {
+    const value = get(name);
+    if (value !== "") lines.push(`${name}: ${yamlScalar(value)}`);
+  }
+  const ghUser = get("ghUser");
+  const ghRepo = get("ghRepo");
+  if (ghUser !== "" && ghRepo !== "") {
+    lines.push("release:", "  type: github", `  user: ${yamlScalar(ghUser)}`, `  repo: ${yamlScalar(ghRepo)}`);
+  }
+  if (!isPlugin && get("certSha256") !== "") lines.push(`cert_sha256: ${yamlScalar(get("certSha256"))}`);
+  return lines.join("\n");
+}
+
+/**
+ * Generate a `pmca-source.yaml` entry for the user's own repository.
+ *
+ * Nothing here is uploaded anywhere: the result is only ever copied or saved
+ * by the user, who still has to add the file to their own repository and give
+ * it the topic `pmca-source` themselves (see `docs/app-sources.md`).
+ */
+export function cardPublish(): HTMLElement {
+  const status = statusLine();
+  const fetchStatus = statusLine();
+  const preview = make("pre", { className: "shell-output" });
+
+  const isPlugin = make("input", { type: "checkbox" });
+  const certSha256 = publishField("cert_sha256");
+  const fields: Record<string, HTMLInputElement> = {
+    package: publishField("package"),
+    name: publishField("name"),
+    author: publishField("author"),
+    desc: publishField("desc"),
+    homepage: publishField("homepage"),
+    ghUser: publishField("github user"),
+    ghRepo: publishField("github repo"),
+    certSha256,
+  };
+
+  function update(): void {
+    certSha256.hidden = isPlugin.checked;
+    preview.textContent = buildSourceYaml(fields, isPlugin.checked);
+  }
+  isPlugin.addEventListener("change", update);
+  for (const field of Object.values(fields)) field.addEventListener("input", update);
+  update();
+
+  /** Fill a field with `value`, but only when the user has not typed one in. */
+  function fillIfEmpty(field: HTMLInputElement, value: string | undefined | null): void {
+    if (value && field.value.trim() === "") field.value = value;
+  }
+
+  const repoLink = make("input", {
+    type: "text",
+    className: "path-input",
+    placeholder: "owner/repository",
+    spellcheck: false,
+  });
+  const fetchButton = make("button", { i18n: "btn-publish-fetch" });
+  const stars = make("span");
+  fetchButton.addEventListener("click", async () => {
+    const id = parseSpec(repoLink.value);
+    if (id === null) {
+      showErrorKey(fetchStatus, "source-invalid");
+      return;
+    }
+    fetchButton.disabled = true;
+    stars.replaceChildren();
+    try {
+      const repo = await sourceRepo(id);
+      if (repo === null) {
+        showErrorKey(fetchStatus, "publish-fetch-failed");
+        return;
+      }
+      const [owner] = repo.id.split("/");
+      fillIfEmpty(fields.ghUser, owner);
+      fillIfEmpty(fields.ghRepo, repo.name);
+      fillIfEmpty(fields.name, repo.name);
+      fillIfEmpty(fields.author, owner);
+      fillIfEmpty(fields.desc, repo.description);
+      fillIfEmpty(fields.homepage, repo.homepage);
+      if (isPlugin.checked) fillIfEmpty(fields.package, slugifyPluginId(repo.name));
+      update();
+      clearStatusState(fetchStatus);
+      fetchStatus.textContent = "";
+      stars.replaceChildren(starsBadge(repo.id));
+    } catch (e) {
+      showError(fetchStatus, e);
+    } finally {
+      fetchButton.disabled = false;
+    }
+  });
+
+  const copy = make("button", { i18n: "btn-copy-url" });
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(preview.textContent ?? "");
+      showDone(status, tr("publish-copied"));
+    } catch (e) {
+      showError(status, e);
+    }
+  });
+
+  const download = make("button", { i18n: "btn-publish-download" });
+  download.addEventListener("click", async () => {
+    download.disabled = true;
+    try {
+      const written = await invoke<string | null>("export_source_yaml", { text: preview.textContent ?? "" });
+      if (written !== null) showDone(status, `${tr("publish-saved")} ${written}`);
+    } catch (e) {
+      showError(status, e);
+    } finally {
+      download.disabled = false;
+    }
+  });
+
+  const panel = make(
+    "div",
+    {},
+    make("label", { className: "row" }, isPlugin, make("span", { i18n: "publish-is-plugin" })),
+    make("div", { className: "row" }, repoLink, fetchButton, stars),
+    fetchStatus,
+    fields.package,
+    fields.name,
+    fields.author,
+    fields.desc,
+    fields.homepage,
+    fields.ghUser,
+    fields.ghRepo,
+    certSha256,
+    preview,
+    make("div", { className: "row" }, copy, download),
+    status,
+  );
+  return card(make("h2", { i18n: "publish-heading" }), make("p", { i18n: "publish-intro" }), detailsLine(panel), panel);
 }

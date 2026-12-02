@@ -22,12 +22,12 @@ use pmca_app::{ApkSource, InstallRequest, InstallSeries};
 use pmca_i18n::Localizer;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_window_state::AppHandleExt;
 
 mod commands;
 mod remote;
 
 use commands::*;
-pub use remote::run_broker;
 
 /// A command's result, computed here or relayed as JSON from the macOS broker.
 ///
@@ -171,7 +171,7 @@ struct AppState {
     /// The last image comparison, kept so an export does not have to be sent
     /// back from the webview. Holds no camera session and is dropped when the
     /// view is left.
-    comparison: Mutex<Option<pmca_app::compare::CompareReport>>,
+    comparison: Mutex<Option<Comparison>>,
     /// The store the memory view shows, served a page at a time. Holds no
     /// camera session and is dropped when the analysis page is left.
     memory: Mutex<Option<pmca_app::memory::Memory>>,
@@ -388,6 +388,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let handle = app.handle();
             let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -426,6 +427,10 @@ pub fn run() {
             tauri::WindowEvent::CloseRequested { .. } => {
                 let state = window.state::<AppState>();
                 if let Some(pending) = state.exit_install() {
+                    // The Windows installer ends the process before the plugin's own save.
+                    let _ = window
+                        .app_handle()
+                        .save_window_state(tauri_plugin_window_state::StateFlags::all());
                     #[cfg(target_os = "macos")]
                     if let Ok(mut broker) = state.broker.lock() {
                         broker.take();
@@ -466,6 +471,7 @@ pub fn run() {
             locale_catalog,
             set_locale,
             catalog_status,
+            catalog_overlay,
             export_catalog,
             import_catalog,
             reset_catalog,
@@ -481,6 +487,7 @@ pub fn run() {
             get_camera_info,
             camera_presence,
             read_photo,
+            save_shutter_report,
             device_lists,
             device_support,
             save_usage_log,
@@ -556,6 +563,7 @@ pub fn run() {
             sources_remove,
             source_repo,
             sources_search,
+            export_source_yaml,
             list_community_plugins,
             download_community_plugin,
             install_downloaded_plugin,
@@ -583,16 +591,20 @@ pub fn run() {
             compare_dump,
             compare_dump_camera,
             compare_inspect,
+            compare_index,
             compare_pick_folder,
             compare_default_folder,
             compare_run,
             compare_export,
             compare_close,
+            privacy_catalog,
             memory_open,
+            memory_reveal,
             memory_groups,
             memory_page,
             memory_detail,
             memory_set_own,
+            memory_set_value,
             memory_clear_own,
             memory_export_csv,
             memory_export_names,

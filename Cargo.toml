@@ -16,16 +16,17 @@ members = [
     "crates/pmca-market",
     "crates/pmca-platform",
     "crates/pmca-app",
+    "crates/pmca-broker",
     "crates/pmca-cli",
     "crates/pmca-plugin-sdk",
 ]
 # Fuzz targets need nightly and libFuzzer; they live in their own workspace so
 # the normal build never touches them. See fuzz/README.md. The macOS libusb
 # probe bundles libusb (vendored C), kept out of the normal build the same way.
-exclude = ["fuzz", "macos-libusb-probe"]
+exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.13.0"
+version = "1.17.0"
 edition = "2024"
 # Dictated by the dependency tree rather than by this code: Tauri 2.12 in the
 # GUI requires 1.90, and both workspaces are kept on the same toolchain. Here

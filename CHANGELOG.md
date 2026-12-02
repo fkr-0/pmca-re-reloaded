@@ -11,6 +11,194 @@ All notable changes to this project are documented here. The format follows
 - Core: host-only HX50V OneNAND EXBL/spare parsers and a conservative
   two-snapshot LPT/FREE/BAD consistency validator. It uses invented test
   vectors, performs no device access and never grants NAND write permission.
+
+## [1.17.0] - 2026-12-01
+
+### Added
+
+- A `palNtscSelectorXR` tweak unlocks the PAL/NTSC selector on BIONZ XR
+  bodies, independent of the older selector already supported.
+- Installing an app now inspects the APK's launcher icon before opening the
+  camera. A non-bitmap icon (which has crashed the launcher on some bodies)
+  stops the install with a clear explanation and an explicit override; an
+  icon that could not be resolved is only a notice, and installs continue.
+- The batch install list retries a per-row icon warning without stopping
+  the rest of the list, re-downloading the app and asking to continue only
+  for that row.
+
+### Fixed
+
+- A camera whose firmware already carries both Chinese menu fonts (common
+  outside Japan) no longer shows the "may reboot" caution before unlocking
+  every language; a note explains why, instead of the warning silently
+  disappearing.
+
+## [1.16.0] - 2026-11-25
+
+### Added
+
+- An Extensions page, split out of Settings, gathers sources, installed
+  plugins, available plugins and publishing in one place; Settings keeps the
+  translation editor, the update check, advanced mode and write tests.
+- Pasting a GitHub link into the publish-a-source form fills in the
+  repository's name, homepage and star count, and suggests a plugin id from
+  the repository name once "plugin" is chosen.
+- The translation editor can copy a GitHub issue link pre-filled with your
+  own changes, and a new card builds a pmca-source.yaml entry to copy or
+  save for publishing your own app or plugin source.
+- Plugin rows fold their author, description, signer and permissions behind
+  the same disclosure already used for sources and search results.
+
+### Changed
+
+- The Extensions page's sources card now explains that it only manages
+  which repositories you trust, not the apps or plugins themselves, and
+  points to where those live.
+
+### Fixed
+
+- Dark-mode dropdown lists, such as the language picker, now stay dark once
+  opened; the earlier colour-scheme fix did not reach the option list itself.
+- The in-app theme choice now also applies to native dialogs (the privacy
+  confirmation, update prompts), which previously always followed the
+  system theme regardless of what was chosen in the app.
+- The translation editor's suggestion-link button stays hidden, instead of
+  merely disabled, until there is a change to suggest.
+- Searching GitHub for projects no longer lists ones already pinned, and
+  says so when every match is already pinned.
+- Linux: the AppImage is renamed back to match the new version after an
+  in-app self-update, instead of keeping the previous version's filename.
+
+## [1.15.1] - 2026-11-24
+
+### Fixed
+
+- A dropdown's open list, such as the Apps page's source filter, showed
+  unreadable text in dark mode; the window now tells the browser which
+  colour scheme is active so its native controls match.
+
+## [1.15.0] - 2026-11-24
+
+### Added
+
+- The shutter count shows when the photo was evaluated and the camera's
+  serial number, taken from the photo or, for the same model, from the
+  camera read above. The result can be saved as a one-page report in PDF,
+  JPEG or PNG, on A4 or, in US English, on US Letter, naming the version of
+  PMCA-RE RELOADED that made it. The serial number is left off the report
+  unless it is asked for. When the photo carries no count (not a Sony photo,
+  an unresearched model or a file without one), the report says so in place
+  of a bare dash.
+
+### Changed
+
+- The GUI window reopens at the size and position it had when it was last
+  closed.
+- The camera compatibility page shows every model at once and can be
+  searched by model or sales name (ILCE-6000, α6000, a6000, RX100 III); the
+  list gives the sales name below the model where it differs. The pointer to
+  the original project's device list is gone; the project is credited on the
+  About page.
+
+### Security
+
+- `cookie` updated to 0.18.3 in the GUI (RUSTSEC-2026-0594).
+
+## [1.14.1] - 2026-11-22
+
+A maintenance release with updated dependencies and a few fixes. Mac users:
+when something fails, please add the line from `macos-usb.txt` (see below)
+to your report.
+
+### Added
+
+- macOS: each attempt to reach service mode writes one line to
+  `~/Library/Application Support/PMCA-RE-RELOADED/macos-usb.txt`, naming the
+  way the program reached the camera and whether the camera answered. It
+  replaces the previous line and holds no camera identifiers; include it when
+  reporting a macOS problem.
+
+### Changed
+
+- Dependencies updated within their compatible versions, among them Tauri
+  2.12.7 (wry 0.57.3, tao 0.37.3), `nusb` 0.2.9, `zip` 9.8.1, `reqwest`
+  0.13.5 and `rustls-webpki` 0.103.17; on the web side `@tauri-apps/api`,
+  `@tauri-apps/cli` and `vite`.
+
+### Fixed
+
+- macOS: a camera connected over MTP is not switched to service mode there;
+  instead of a failed attempt, the program now says to set the camera's USB
+  connection to mass storage, or to choose "Mass Storage (MSC)" when the
+  camera asks in "Auto". The USB advice no longer tells Mac users to choose
+  MTP.
+- Welcome page: the description of the Analysis entry starts in the same
+  column as the others.
+- Memory view and camera comparison: counts read correctly when there is only
+  one, as in "Values: 1" instead of "1 values".
+
+### Removed
+
+- The macOS diagnostic programs `pmca-macos-probe` and `pmca-libusb-probe`
+  and the workflows that built them; the macOS build works without them now.
+
+### Security
+
+- The desktop app uses `url` 2.5.9, which fixes a stack overflow on nested
+  `blob:` URLs (RUSTSEC-2026-0592).
+
+## [1.14.0] - 2026-11-21
+
+The macOS build of this release was tested on real cameras under
+macOS 26.7.2 by [christianbur](https://github.com/christianbur) and
+[chris-ko99](https://github.com/chris-ko99). Thank you both for the many
+diagnostic runs that led there.
+
+### Added
+
+- Values that may be sensitive are recognised in one place and replaced by
+  default wherever a camera's settings leave the program: serial number,
+  photographer and copyright, passwords and keys, network and device names,
+  addresses, accounts and licences, IPTC, Bluetooth pairing, location, and,
+  as a safety net, every value that reads as text where the program does not
+  know the field as harmless. Without the firmware's name for every field
+  this cannot be exact, so some harmless texts are replaced too; the window
+  and `pmca-console privacy` say so and list what is covered, and which files
+  always hold everything (backup file, reset copies, network settings, usage
+  log, raw dumps).
+- Memory view and camera comparison hide these values behind stars, with the
+  reason on hover, until *Show values that may be sensitive* is switched on
+  for the session. Dumps, the comparison export and the CSV export carry them
+  only with *Include values that may be sensitive*. A dump records why a value
+  may be sensitive (`sensitive`), whether it was replaced or not.
+- The backup page says that a backup file always holds everything.
+
+- Backup, memory view and camera comparison show the settings image drawn to
+  scale: the whole file with any further images, and the first image split
+  into header, tables, reserve and data region, with the largest unclaimed
+  runs marked. Every stretch names its address range and size on hover.
+  A magnifier under each bar enlarges the spot under the pointer (click holds
+  it, the mouse wheel zooms) and names the value lying there: id, name, size
+  and its first bytes. On the backup and memory pages the drawing starts
+  folded away.
+- Memory view and camera comparison: a dump or backup image can be dropped
+  onto the file box, as on the other pages.
+- Camera comparison: a map of the first camera's data region in 1,024 columns,
+  each coloured by the most notable finding that begins in it. Clicking a
+  column, or dragging across several, limits the table to the values there.
+  Comparison rows and exports carry the value's offset in the first image.
+  The map shows the findings switched on above it, in their colours and with
+  a legend; a single differing value is drawn wide enough to be seen.
+- Memory view: a short explanation of how a record in the settings file on the
+  memory card, a property in the settings memory and a name in the firmware
+  share one number, and how memory sets are laid out.
+- Memory view: a stored value can be given the name the camera shows for it
+  (for example Manual or +2). These value names stay on the computer, appear
+  in place of the number, and go into the plugin when own names are saved as
+  one. Memory-set arrays are marked in the list; a setting's detail shows its
+  memory sets from the array right behind it, and the array's detail names the
+  setting in front. The working copy (element 0) is explained and compared
+  with the stored sets.
 - Memory view: an array that holds one element per memory set is split into
   its slots in the detail, element 0 being the working copy of the slot
   loaded last. The number of slots comes from the camera's own count
@@ -87,6 +275,29 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `dump-backup`: `--include-sensitive` replaces `--with-serial`,
+  `--with-photographer` and `--with-copyright` (still accepted, now meaning
+  everything); `compare-backups` takes `--include-sensitive` too. Values
+  recognised as sensitive only by a name table were missed before on cameras
+  without one, and in the images behind the first.
+- App backups go into a folder named by model and a short digest instead of
+  the serial number.
+- Own value names cannot be given to values that may be sensitive, since they
+  go into a plugin made to be shared.
+- The read/write badge now stands only beside the button that acts, no longer
+  also in the card heading, and has the same size everywhere.
+- Memory view: the result is split into three cards: where the values come
+  from, how the file is laid out, and the values with their search, filters
+  and exports.
+- macOS: the work that needs administrator rights (tweaks, service shell,
+  function analysis, firmware, reading a camera in mass-storage mode) now runs
+  in `pmca-broker`, a small helper program inside the app, started through
+  `sudo`. The password is asked for in a dialog of its own. The isolated tests
+  that reached the camera's mass-storage connection on macOS 26 ran this way;
+  whether the app now gets there too is still being tested.
+- macOS: when the camera's mass-storage connection cannot be taken, the error
+  details now also name the drivers holding it right after the capture and at
+  the moment it was refused.
 - Dumps and the memory view also withhold network, account and licence data
   (Wi-Fi, FTP, SSH fingerprints, licences, IPTC, MAC addresses, device and
   user names) wherever an installed name table identifies them.
@@ -106,6 +317,25 @@ All notable changes to this project are documented here. The format follows
   locked in the settings (with the way there), not chosen for this run, or,
   per finding, why it cannot be offered (too large, protected by the camera,
   attributes unknown).
+
+### Fixed
+
+- Memory view: a property with several factory-value bits no longer reads
+  "has a factory value, has a factory value"; the detail lists the bits. On
+  arrays, which never carry a factory value, the bits keep their raw names
+  and are marked as unexplained.
+- Restoring a backup no longer fails when the camera's clock or counters
+  move on while the image is written (seen on an ILCE-7CR in movie mode).
+  The read-back may differ only in the values of a few properties that the
+  camera changed itself or keeps read-only; those are named, everything else
+  must match byte for byte, and a value that reads back as it was before the
+  write still counts as a failed write.
+- The search for sources and projects now also finds repositories that are
+  forks, such as dired/PMCA-HDMICam; GitHub leaves forks out unless asked.
+- Switching to updater mode waits up to two minutes instead of 30 seconds for
+  the confirmation on the camera and its restart. The message says the screen
+  may stay black meanwhile, and after a timeout, what to check before switching
+  the camera off. Contributed by fkr-0.
 
 ## [1.13.0] - 2026-11-15
 
@@ -768,7 +998,7 @@ worked.
 
 - The "show all menu languages" switch now counts language slots rather than
   languages, and notes that a camera shows only the languages its firmware
-  knows: an RX1R shows 25 of the 35. Which language sits in which slot has
+  knows: an RX1RM2 shows 33 of the 35. Which language sits in which slot has
   been measured on that camera, which also confirms that the two languages a
   Japanese camera cannot show are simplified and traditional Chinese.
 
@@ -956,6 +1186,13 @@ and Linux.
 - **Device list** in the app with the functions each known model supports,
   plus community reports for further models.
 
+[1.17.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.16.0...v1.17.0
+[1.16.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.15.1...v1.16.0
+[1.15.1]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.15.0...v1.15.1
+[1.15.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.14.1...v1.15.0
+[1.14.1]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.14.0...v1.14.1
+[1.14.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.13.0...v1.14.0
+[1.13.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.10.0...v1.11.0
 [1.1.0]: https://github.com/masterflai/pmca-re-reloaded/compare/v1.0.0...v1.1.0

@@ -40,6 +40,10 @@
 
 <p align="center">
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/memory-dark.png">
+    <img src="docs/images/memory-light.png" width="49%" alt="Memory view: a settings dump opened after the camera was read again, showing only the four values that changed since the reading before, one of them with the own name Auto Pwr OFF Temp. and the stored value High">
+  </picture>
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/compare-dark.png">
     <img src="docs/images/compare-light.png" width="49%" alt="Camera comparison: the settings memory of two cameras side by side, each property marked as the same, nearly the same, different, stored at a different length or missing">
   </picture>
@@ -81,7 +85,7 @@ in Rust, and it needs neither Python nor extra driver tools.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.gif">
-    <img src="docs/images/demo-light.gif" width="720" alt="Short demo: reading the camera info, loading the app list from several sources, installing three apps, opening a finished function analysis, comparing the settings memory of two cameras, and folding the navigation down to icons">
+    <img src="docs/images/demo-light.gif" width="720" alt="Short demo: reading the camera info, loading the app list from several sources, installing three apps, opening a finished function analysis, choosing among the three analyses, looking at the memory after a second reading, comparing the settings memory of two cameras, and folding the navigation down to icons">
   </picture>
 </p>
 
@@ -115,6 +119,14 @@ back over service mode.*
 **Settings memory** — read and change settings the camera has but does not show
 in its menu, such as the video recording limit, all menu languages or the
 PAL/NTSC video system. Each change is backed up, verified and reversible.
+
+**Analysis** — one menu entry with three choices: look at the memory, find a
+setting, or compare cameras.
+
+**Memory view** — read the camera, or open a saved dump or backup image, and
+browse its whole settings memory by group, with the firmware's names where a
+plugin brings them and names of your own. The settings image is drawn to scale
+with a magnifier, and after a second reading only what changed can be shown.
 
 **Function analysis** *(experimental)* — find out in which value of the
 settings memory one of the camera's own menu settings is stored, and compare
@@ -190,24 +202,30 @@ runtime, which Windows 11 has and Windows 10 may not. Settings and edited
 translations are kept in your user profile.
 
 **macOS** — The `.app` in the `.dmg` runs from any folder. Close applications
-that might access the camera (Photos, cloud sync tools) before connecting it,
-and set the camera's USB connection to MTP. Tweaks, the service shell, the
-function analysis, firmware updates and the updater shell go through the
-camera's mass-storage connection, which macOS hands to a program only when it
-runs with administrator rights. The app asks
-for your password once per run and does the rest itself; on the command line
-use `sudo`, for example `sudo ./pmca-console serviceshell`. With the USB
-connection set to Auto or Mass Storage, reading the camera information asks
-for the password too. The camera's card
-leaves Finder while this runs and comes back afterwards, so eject it there
-first if files on it are open.
+that might access the camera (Photos, cloud sync tools) before connecting it.
+Tweaks, the service shell, the function analysis, the camera comparison,
+firmware updates and the updater shell go through the camera's mass-storage
+connection, which macOS hands to a program only when it runs with
+administrator rights. The app asks for your password once per run and does
+the rest itself; on the command line use `sudo`, for example
+`sudo ./pmca-console serviceshell`. For these, set the camera's USB connection
+to Mass Storage, or to Auto and choose "Mass Storage (MSC)" when the camera
+asks: from MTP the camera cannot be switched to service mode on a Mac. Reading
+the camera information also works over MTP, without the password. The
+camera's card leaves Finder while this runs and comes back afterwards, so
+eject it there first if files on it are open.
 
-**macOS 26:** for now only reading the camera information works, with the
-camera's USB connection set to MTP. The service menu cannot be reached yet:
-the tweaks, the service shell, the function analysis, firmware updates and the
-updater shell all need the camera's mass-storage connection, and macOS 26 no
-longer hands it to a program, even with administrator rights. This is being
-investigated.
+Version 1.14.0 has been tried on macOS 26.7.2: the tweaks work with the USB
+connection set to Mass Storage, and with Auto when "Mass Storage (MSC)" is
+chosen.
+
+When something fails on a Mac, please add the line from
+`~/Library/Application Support/PMCA-RE-RELOADED/macos-usb.txt` to your
+report. Each attempt to reach service mode replaces it with one line naming
+the way the program reached the camera and whether the camera answered. In
+Finder, choose *Go → Go to Folder…* (Shift-Command-G) and paste the path, or
+run `cat ~/Library/Application\ Support/PMCA-RE-RELOADED/macos-usb.txt` in
+Terminal.
 
 **Caution:** firmware updates and the updater shell have not yet been tried
 on a Mac with a camera. An update that breaks off can leave the camera unable
@@ -221,8 +239,9 @@ for Sony's vendor id and stops the desktop from claiming the camera.
 The Linux build of version 1.2.0 has been tried on a Sony α6000 (ILCE-6000,
 firmware 3.21) with *USB Connection* set to *Auto*: reading the camera
 information, reading and changing the settings memory and installing apps all
-worked. The macOS build has been tried only in
-part so far. Reports are welcome — see [Feedback](#feedback).
+worked. On macOS, version 1.14.0 has been tried on macOS 26.7.2 (see above);
+firmware updates there are still untested. Reports are welcome — see
+[Feedback](#feedback).
 
 ### Updating
 
@@ -460,6 +479,30 @@ program may affect your warranty. Whether studying a device's interface to make
 an independent program work with it is permitted depends on where you are; use
 the program at your own risk.
 
+## Sensitive data
+
+A camera's settings memory holds more than settings: the serial number, the
+owner's name, and whatever network and account data the camera keeps, such as
+WiFi names and passwords, FTP access or IPTC contact details.
+
+* **Dumps, comparisons and CSV exports replace these values** by zeros of the
+  same length and mark them, unless you tick *Include values that may be
+  sensitive* for that export (`--include-sensitive` on the command line).
+* **On screen they are hidden behind stars** until you switch on *Show values
+  that may be sensitive*; that choice lasts until the program is closed.
+* **The recognition cannot be exact.** Without the firmware's name for every
+  field there is no knowing for certain whether and where such a value is
+  stored. The program therefore replaces, as a precaution, the serial number
+  and owner fields by their known positions, everything an installed name
+  table calls network, account or owner data, and every value that reads as
+  text, which means some harmless texts are replaced too.
+* **Some files always hold everything:** the backup file (`Backup.bin`) and the
+  image kept beside a dump, the reset copies in your user profile, saved WiFi
+  and streaming settings, the usage log (it records memory card serial
+  numbers) and raw dumps from the service shell. Do not pass these on.
+
+`pmca-console privacy` prints the full list.
+
 ## Feedback
 
 Found a bug, or used the program with a camera model? Please open an
@@ -543,6 +586,11 @@ Thanks to ma1co and the contributors to
 [device documentation](https://openmemories.readthedocs.io/devices.html); to the
 people at [nex-hack](https://web.archive.org/web/20201027234246/http://www.personal-view.com/faqs/sony-hack/hack-development)
 (archived).
+
+Thanks to [christianbur](https://github.com/christianbur) and
+[chris-ko99](https://github.com/chris-ko99) for testing the macOS build on real
+cameras, through many rounds of diagnostic runs, until it worked on
+macOS 26.7.2.
 
 The code was written with the help of AI (GitHub Copilot) and reviewed and
 tested by the author. If you recognise code here that you hold rights to,
