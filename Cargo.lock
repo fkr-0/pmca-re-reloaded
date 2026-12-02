@@ -864,6 +864,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pmca-hx50v-live"
+version = "1.13.0"
+dependencies = [
+ "clap",
+ "libc",
+ "pmca-core",
+]
+
+[[package]]
 name = "pmca-i18n"
 version = "1.13.0"
 dependencies = [

@@ -9,6 +9,7 @@
 resolver = "3"
 members = [
     "crates/pmca-core",
+    "crates/pmca-hx50v-live",
     "crates/pmca-i18n",
     "crates/pmca-apk",
     "crates/pmca-usb",
@@ -57,6 +58,7 @@ rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+libc = "0.2"
 # The camera-facing install server speaks TLS 1.0, which rustls will not do, so
 # it is implemented in `pmca-market::tls10`. rustls is still used for the public
 # internet, but only transitively through `ureq`.

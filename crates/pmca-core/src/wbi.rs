@@ -122,6 +122,52 @@ pub struct Image {
     pub sections: Vec<Section>,
 }
 
+/// A host-only address correspondence for the header's physical resume vector.
+///
+/// This is arithmetic over saved section descriptors, **not** proof that a
+/// bootloader restores these bytes or branches to the reported address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResumeSection {
+    /// Index of the unique section containing the physical resume address.
+    pub section_index: usize,
+    /// Offset into that section's *decoded* data (not its compressed stream).
+    pub expanded_offset: usize,
+    /// Virtual address inferred from this section's saved physical/virtual map.
+    pub virtual_address: u32,
+}
+
+/// Locate the saved physical resume vector in exactly one decoded section.
+///
+/// Reject missing, overlapping and ARM32-wrapping mappings. This deliberately
+/// does not decode instructions, infer ARM/Thumb state or qualify cold boot.
+pub fn locate_resume_section(image: &Image) -> Result<ResumeSection> {
+    let resume = u64::from(image.header.resume_vector);
+    let mut located = None;
+    for section in &image.sections {
+        let start = u64::from(section.physical_address);
+        let length = u64::try_from(section.expanded_size)
+            .map_err(|_| Error::Invalid("WBI section length exceeds ARM32"))?;
+        let end = start
+            .checked_add(length)
+            .filter(|&end| end <= u64::from(u32::MAX) + 1)
+            .ok_or(Error::Invalid("WBI physical section wraps ARM32"))?;
+        if !(start..end).contains(&resume) {
+            continue;
+        }
+        let delta = resume - start;
+        let virtual_address = u32::try_from(u64::from(section.virtual_address) + delta)
+            .map_err(|_| Error::Invalid("WBI virtual resume address wraps ARM32"))?;
+        let expanded_offset = usize::try_from(delta)
+            .map_err(|_| Error::Invalid("WBI resume offset exceeds host size"))?;
+        if located.is_some() {
+            return Err(Error::Invalid("WBI resume vector maps to overlapping sections"));
+        }
+        located =
+            Some(ResumeSection { section_index: section.index, expanded_offset, virtual_address });
+    }
+    located.ok_or(Error::Invalid("WBI resume vector is outside saved sections"))
+}
+
 fn word(data: &[u8], offset: usize) -> Result<u32> {
     parse32le(data.get(offset..offset + 4).ok_or(Error::OutOfBounds { context: "WBI field" })?)
 }
@@ -685,6 +731,42 @@ mod tests {
         assert_eq!(image.header.sections, 1);
         assert_eq!(image.sections[0].physical_address, 0x8100_0000);
         assert_eq!(decode_section(&bytes, &image.sections[0]).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn resume_locator_uses_half_open_physical_extent() {
+        let bytes = fixture(b"0123456789abcdef", 0x8100_0000);
+        let mut image = parse(&bytes).unwrap();
+        image.header.resume_vector = 0x8100_000b;
+        assert_eq!(
+            locate_resume_section(&image).unwrap(),
+            ResumeSection { section_index: 0, expanded_offset: 11, virtual_address: 0xc100_000b }
+        );
+        image.header.resume_vector = 0x8100_0010; // first byte after the section
+        assert!(locate_resume_section(&image).is_err());
+        image.header.resume_vector = 0x80ff_ffff; // first byte before it
+        assert!(locate_resume_section(&image).is_err());
+    }
+
+    #[test]
+    fn resume_locator_rejects_ambiguity_and_address_wrap() {
+        let bytes = fixture(b"0123456789abcdef", 0x8100_0000);
+        let mut image = parse(&bytes).unwrap();
+        image.header.resume_vector = 0x8100_0003;
+        let mut overlap = image.sections[0];
+        overlap.index = 1;
+        image.sections.push(overlap);
+        assert!(locate_resume_section(&image).is_err());
+
+        image.sections.pop();
+        image.sections[0].physical_address = 0xffff_fff8;
+        image.header.resume_vector = 0xffff_fff9;
+        assert!(locate_resume_section(&image).is_err());
+
+        image.sections[0].physical_address = 0x8100_0000;
+        image.sections[0].virtual_address = 0xffff_fffe;
+        image.header.resume_vector = 0x8100_0003;
+        assert!(locate_resume_section(&image).is_err());
     }
 
     #[test]

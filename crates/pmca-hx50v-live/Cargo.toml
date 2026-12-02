@@ -1,0 +1,16 @@
+[package]
+name = "pmca-hx50v-live"
+description = "Read-only HX50V menu memory scanner and guarded target-side pointer swap helper."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hx50v-menu-live"
+path = "src/main.rs"
+
+[dependencies]
+pmca-core = { path = "../pmca-core" }
+clap.workspace = true
+libc.workspace = true

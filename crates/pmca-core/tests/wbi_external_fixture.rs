@@ -12,6 +12,14 @@ fn byte_flip_preserves_all_other_real_sections() {
     let before = wbi::parse(&original).expect("parse original WBI1 readback");
     assert!(before.sections.len() > 4);
 
+    // Original HX50V header address correspondence only. It does not prove
+    // that Loader2 restores the section or transfers control to this vector.
+    let resume = wbi::locate_resume_section(&before).expect("unique saved resume section");
+    assert_eq!(before.header.resume_vector, 0x8004_96e0);
+    assert_eq!(resume.section_index, 0);
+    assert_eq!(resume.expanded_offset, 0x416e0);
+    assert_eq!(resume.virtual_address, 0xc004_96e0);
+
     // Cross-check against the independent Python decoder's earlier result
     // on this exact file: all 165 real sections' metadata_checksum verify.
     for (index, section) in before.sections.iter().enumerate() {

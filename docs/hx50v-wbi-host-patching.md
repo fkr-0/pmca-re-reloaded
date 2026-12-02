@@ -59,6 +59,98 @@ flip_section_byte() is a convenience wrapper for a one-byte XOR mutation. This c
 
 ## Important limitations
 
+### Standalone PMCA-RE CLI integration (host only)
+
+The canonical OpenShutter checkout exposes the core operations through the
+normal pmca-console front-end. Both entry points are available without USB
+or a camera connection:
+
+    pmca-console wbi resume-map original.wbi1
+    pmca-console wbi patch-byte original.wbi1 \
+      --expect-sha256 ORIGINAL_COMPLETE_SHA256 \
+      --section-index 4 --decoded-offset 0 --xor-mask 1 \
+      --out detached-candidate.wbi1
+    pmca-console wbi verify-byte original.wbi1 detached-candidate.wbi1 \
+      --expect-baseline-sha256 ORIGINAL_COMPLETE_SHA256 \
+      --expect-candidate-sha256 CANDIDATE_COMPLETE_SHA256 \
+      --section-index 4 --decoded-offset 0 --xor-mask 1
+
+The resume-map command prints a JSON receipt containing the WBI header's
+physical resume vector, the unique saved section index, its expanded-data
+offset and corresponding virtual address. It rejects absent, overlapping
+or wrapping mappings. loader2ExecutionProven is always false.
+
+Patch-byte requires the exact full-file SHA-256 of the chosen baseline.
+The section index is zero-based; the byte offset refers to the decoded
+section, never the compressed byte stream. The XOR mask is decimal and must
+be nonzero. The command refuses an existing output path and writes a new
+host file only after the candidate reparses successfully, all source and
+candidate descriptor checks pass, the saved resume mapping is unchanged,
+and an independent section digest diff finds exactly one changed section.
+It then fsyncs and reads back the output. On Unix the new host candidate is
+created with owner-only mode 0600 to protect saved RAM contents.
+Its JSON receipt records input
+and output SHA-256, old/new bytes, preserved resume vector,
+hostOnly=true and wbiWriteEligible=false.
+
+Verify-byte is separate from the candidate construction API and only reads
+both host files. It demands complete baseline and candidate SHA-256 pins;
+checks the immutable header fields and original prefix, metadata checksums,
+and unique resume address correspondence; confirms every other packed
+section stream and descriptor is unchanged; and checks **every decoded byte**
+of the target section so that exactly the declared XOR delta survives.
+It also refuses nonzero padding or extra bytes after the sector-rounded
+section table, then compares decoded section digests across both images.
+Its JSON receipt always marks bootConsumerAcceptanceProven=false and
+wbiWriteEligible=false. This is a host parser consistency check, **not**
+verification by Sony's immutable Loader2, a Sony CMPR recompression test,
+or an authorization to install the image.
+
+The detached candidate contains the camera's saved process memory and may
+contain private material. Keep it out of Git, remote services and logs.
+This command cannot create an executable cold-boot hook on the camera:
+Sony CMPR output parity, immutable Loader2 acceptance, persistent writer
+durability and independent cold recovery are separate unresolved gates.
+
+### Archived HX50V readback smoke (2026-11-25)
+
+An independently SHA-256-verified original 40-MiB stored part5 readback was
+used strictly as a local host file. Its full SHA-256 remained
+93a2c4b92452d91aa6944cdc72bb54b899a3b299052db48270551a84e13f4a49.
+The new resume-map CLI found exactly one correspondence:
+
+- Physical resume vector: 0x800496e0
+- Section index: 0; expanded-data offset: 0x416e0
+- Virtual correspondence: 0xc00496e0
+- Immutable Loader2 execution proven: false
+
+The offline patch-byte CLI then flipped decoded byte zero of section index 4
+with XOR mask 1 in a new private host file. The candidate was 25,492,992
+bytes with SHA-256
+a868b3694480452ba36e61c3e63d7b049c1c5c3ef60924544ab8657eef9414fc.
+An independent CLI diff found exactly one modified section, physical address
+0x803f3000, with the same expanded size (8,192 bytes). The header changes
+only because the compressed stored extent was rebuilt. The candidate was
+retained outside Git under the owner's local OpenShutter state directory,
+with Unix mode 0600; it was **not** installed, flashed or executed.
+
+Reproduce the stricter read-only byte check with the actual saved SHA-256 pins:
+
+    pmca-console wbi verify-byte \
+      /home/user/.local/state/openshutter/wbi-saved-readbacks-20261117/stored-original-read1-20261113.wbi1 \
+      /home/user/.local/state/openshutter/hx50v-wbi-host-patch-20261125.wbi1 \
+      --expect-baseline-sha256 93a2c4b92452d91aa6944cdc72bb54b899a3b299052db48270551a84e13f4a49 \
+      --expect-candidate-sha256 a868b3694480452ba36e61c3e63d7b049c1c5c3ef60924544ab8657eef9414fc \
+      --section-index 4 --decoded-offset 0 --xor-mask 1
+
+The stricter verifier passed on the actual archived baseline and detached
+candidate on 2026-11-25: all 165 sections retained their physical/virtual
+mappings, 164 unrelated sections retained identical decoded hashes **and**
+byte-identical packed streams, and the 8,192-byte section at 0x803f3000
+changed only at decoded offset 0 (0x00 -> 0x01). The saved resume vector
+stayed 0x800496e0. Its receipt explicitly keeps both bootConsumerAcceptanceProven
+and wbiWriteEligible false.
+
 - Literal tokens are a legal decoder path in the known software format, but the immutable HX50V boot/EXBL consumer has not been independently disassembled to prove it accepts these records.
 - It is not the hardware CMPR provider's compressed stream; resulting rlen may be larger, and real partition capacity remains a separate gate.
 - The WBI parser checks structural bounds and output lengths; it does not validate cold restore, CPU/MMU/cache state, physical PFN provenance, RAM quiescence, or loader acceptance.
@@ -72,5 +164,8 @@ Run from the pmca-re-reloaded root:
     cargo fmt --all -- --check
     cargo clippy -p pmca-core --all-targets -- -D warnings
     cargo test -p pmca-core
+    cargo test --offline -p pmca-app host_patch_tests
+    cargo test --offline -p pmca-cli offline_wbi_patch_requires_hash_and_new_output_path
+    cargo test --offline -p pmca-cli offline_wbi_verify_requires_both_hash_pins
 
 The tests cover multi-record literal encoding, same-length section replacement, byte-flip output, header/descriptor consistency, optional data checksum behavior, and rejection of bad lengths, masks and indices. All tests are host-only synthetic fixtures; they do not qualify the camera's immutable consumer.

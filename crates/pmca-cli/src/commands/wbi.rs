@@ -39,6 +39,56 @@ pub(crate) fn wbi_command(
                 )?;
             }
         }
+        WbiAction::ResumeMap { file, out } => {
+            emit_json(&pmca_app::wbi::resume_map(l, file)?, out.as_deref())?;
+        }
+        WbiAction::PatchByte {
+            file,
+            expect_sha256,
+            section_index,
+            decoded_offset,
+            xor_mask,
+            out,
+        } => {
+            emit_json(
+                &pmca_app::wbi::patch_byte(
+                    l,
+                    file,
+                    out,
+                    expect_sha256,
+                    *section_index,
+                    *decoded_offset,
+                    *xor_mask,
+                )?,
+                None,
+            )?;
+        }
+        WbiAction::VerifyByte {
+            baseline,
+            candidate,
+            expect_baseline_sha256,
+            expect_candidate_sha256,
+            section_index,
+            decoded_offset,
+            xor_mask,
+            out,
+        } => {
+            emit_json(
+                &pmca_app::wbi::verify_byte_candidate(
+                    l,
+                    baseline,
+                    candidate,
+                    expect_baseline_sha256,
+                    expect_candidate_sha256,
+                    pmca_app::wbi::WbiByteDelta {
+                        section_index: *section_index,
+                        decoded_offset: *decoded_offset,
+                        xor_mask: *xor_mask,
+                    },
+                )?,
+                out.as_deref(),
+            )?;
+        }
     }
     Ok(())
 }

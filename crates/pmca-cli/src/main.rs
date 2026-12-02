@@ -63,7 +63,7 @@ enum Command {
     Apk2spk { input: PathBuf, output: PathBuf },
     /// Convert an SPK package back to an APK file.
     Spk2apk { input: PathBuf, output: PathBuf },
-    /// Inspect, unpack, or diff offline Sony WBI1 warm-boot memory images.
+    /// Inspect, unpack, compare or patch offline Sony WBI1 memory images.
     Wbi {
         #[command(subcommand)]
         action: WbiAction,
@@ -259,6 +259,34 @@ enum Command {
         /// Confirm the destructive switch-to-updater + payload write.
         #[arg(long)]
         flash: bool,
+    },
+    /// Upload and run the HX50V live menu scanner through PMCA's updater shell.
+    ///
+    /// The helper must first be built for ARM EABI5 soft-float with
+    /// `tools/build-hx50v-menu-live.sh`. Switching a normally running camera
+    /// into updater mode and writing its temporary payload requires `--flash`.
+    Hx50vMenuLive {
+        /// ARM helper produced by the repository build script.
+        #[arg(
+            long,
+            default_value = "target/armv5te-unknown-linux-musleabi/release/hx50v-menu-live"
+        )]
+        binary: PathBuf,
+        /// Camera model, required when the camera is already in updater mode.
+        #[arg(long)]
+        model: Option<String>,
+        /// Explicit updater payload to use instead of a model-selected bundled one.
+        #[arg(long)]
+        fdat_file: Option<PathBuf>,
+        /// Directory holding the bundled updater firmware images.
+        #[arg(long, default_value = "updatershell/bodyfs")]
+        fdat_dir: PathBuf,
+        /// Permit rebooting into updater mode and writing the temporary payload.
+        #[arg(long)]
+        flash: bool,
+        /// Helper command and arguments; put them after `--`.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Launch the service-mode shell.
     ///
@@ -506,6 +534,59 @@ enum WbiAction {
         #[arg(long)]
         json: bool,
         /// Write JSON to this new file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Locate the saved resume vector in decoded sections, without camera access.
+    ResumeMap {
+        /// WBI1 host image.
+        file: PathBuf,
+        /// Optional new JSON receipt file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Create a detached byte-patched WBI1 candidate on the host only.
+    PatchByte {
+        /// WBI1 host image.
+        file: PathBuf,
+        /// Required SHA-256 of the complete source image.
+        #[arg(long)]
+        expect_sha256: String,
+        /// Zero-based section index.
+        #[arg(long)]
+        section_index: usize,
+        /// Offset in expanded section bytes.
+        #[arg(long)]
+        decoded_offset: usize,
+        /// Nonzero XOR mask, decimal 1..255.
+        #[arg(long)]
+        xor_mask: u8,
+        /// New detached output file (must not exist).
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Read-only verification of exactly one decoded-byte edit against a pinned backup.
+    VerifyByte {
+        /// Original WBI1 file held on the host.
+        baseline: PathBuf,
+        /// Detached, already-created candidate file.
+        candidate: PathBuf,
+        /// Required full SHA-256 of the original.
+        #[arg(long)]
+        expect_baseline_sha256: String,
+        /// Required full SHA-256 of the candidate.
+        #[arg(long)]
+        expect_candidate_sha256: String,
+        /// Zero-based changed section index.
+        #[arg(long)]
+        section_index: usize,
+        /// Exact decoded byte offset.
+        #[arg(long)]
+        decoded_offset: usize,
+        /// Expected nonzero XOR delta, decimal.
+        #[arg(long)]
+        xor_mask: u8,
+        /// Optional new JSON receipt path.
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -817,6 +898,7 @@ fn uses_camera(cmd: &Command) -> bool {
         | Command::UsageLog { .. }
         | Command::Install { .. }
         | Command::Updatershell { .. }
+        | Command::Hx50vMenuLive { .. }
         | Command::Serviceshell
         | Command::Tweaks { .. }
         | Command::Analyze { .. }
@@ -955,6 +1037,17 @@ fn run(cmd: &Command, l: &Localizer) -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Updatershell { model, fdat_file, fdat_dir, flash } => {
             updatershell_command(l, model.as_deref(), fdat_file.as_deref(), fdat_dir, *flash)?;
+        }
+        Command::Hx50vMenuLive { binary, model, fdat_file, fdat_dir, flash, args } => {
+            hx50v_menu_live_command(
+                l,
+                binary,
+                model.as_deref(),
+                fdat_file.as_deref(),
+                fdat_dir,
+                *flash,
+                args,
+            )?;
         }
         Command::Install { apk, app, source, out, cert } => {
             install_command(
@@ -1127,6 +1220,87 @@ fn print_field(l: &Localizer, key: &str, value: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_wbi_patch_requires_hash_and_new_output_path() {
+        assert!(
+            Cli::try_parse_from([
+                "pmca-console",
+                "wbi",
+                "patch-byte",
+                "original.wbi1",
+                "--section-index",
+                "0",
+                "--decoded-offset",
+                "1",
+                "--xor-mask",
+                "32",
+                "--out",
+                "candidate.wbi1",
+            ])
+            .is_err()
+        );
+        let parsed = Cli::try_parse_from([
+            "pmca-console",
+            "wbi",
+            "patch-byte",
+            "original.wbi1",
+            "--expect-sha256",
+            "a".repeat(64).as_str(),
+            "--section-index",
+            "0",
+            "--decoded-offset",
+            "1",
+            "--xor-mask",
+            "32",
+            "--out",
+            "candidate.wbi1",
+        ])
+        .unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Wbi {
+                action: WbiAction::PatchByte {
+                    section_index: 0,
+                    decoded_offset: 1,
+                    xor_mask: 32,
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn offline_wbi_verify_requires_both_hash_pins() {
+        let base = [
+            "pmca-console",
+            "wbi",
+            "verify-byte",
+            "original.wbi1",
+            "candidate.wbi1",
+            "--section-index",
+            "0",
+            "--decoded-offset",
+            "1",
+            "--xor-mask",
+            "32",
+        ];
+        assert!(Cli::try_parse_from(base).is_err());
+        let mut pinned = base.to_vec();
+        pinned.extend(["--expect-baseline-sha256", "a", "--expect-candidate-sha256", "b"]);
+        let parsed = Cli::try_parse_from(pinned).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Wbi {
+                action: WbiAction::VerifyByte {
+                    section_index: 0,
+                    decoded_offset: 1,
+                    xor_mask: 32,
+                    ..
+                }
+            }
+        ));
+    }
 
     #[test]
     fn posix_locales_become_language_tags() {
